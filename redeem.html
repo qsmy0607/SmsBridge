@@ -7,17 +7,18 @@
   <style>
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    body { margin: 0; background: #f4f6fb; color: #18243a; font: 15px/1.6 "Inter", system-ui, sans-serif; }
-    header { background: #14213a; color: #fff; }
+    body { margin: 0; background: radial-gradient(ellipse at top right, #e5efdd, transparent 58%) #f6f8f3; color: #20342c; font: 15px/1.6 "Inter", system-ui, sans-serif; }
+    header { background: #203e34; color: #fff; }
     .shell { max-width: 1180px; margin: auto; padding-inline: clamp(16px, 4vw, 36px); }
-    header .shell { padding-block: 16px; }
+    header .shell { padding-block: 16px; display: flex; align-items: center; justify-content: space-between; }
+    .garden { font-size: 1rem; letter-spacing: .28em; }
     main { padding-block: 28px 40px; }
     #eligibility-panel, #offer-panel { max-width: 560px; }
     h1 { margin: 0; font-size: 1.2rem; letter-spacing: -.025em; }
     h2 { font-size: 1.1rem; margin: 0 0 12px; }
-    section { background: white; padding: 22px; border: 1px solid #dbe3eb; border-radius: 14px; margin-bottom: 14px; }
+    section { min-width: 0; background: white; padding: clamp(14px, 3vw, 22px); border: 1px solid #dbe5d8; border-radius: 14px; margin-bottom: 14px; }
     input, select { width: 100%; display: block; padding: 9px; margin: 5px 0 10px; border: 1px solid #a7b6c5; border-radius: 6px; background: #fff; color: inherit; font: inherit; }
-    button { margin: 4px 6px 4px 0; padding: 8px 14px; border: 0; border-radius: 6px; background: #164d71; color: white; font: inherit; cursor: pointer; }
+    button { margin: 4px 6px 4px 0; padding: 8px 14px; border: 0; border-radius: 6px; background: #286047; color: white; font: inherit; cursor: pointer; }
     button:disabled { opacity: .5; cursor: default; }
     output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
     #notice { color: #9b2525; }
@@ -25,8 +26,8 @@
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; text-align: left; font-size: .875rem; white-space: nowrap; }
     th, td { padding: 12px 10px; border-bottom: 1px solid #dbe3eb; }
-    th { background: #ebeffb; }
-    td { background: #f7f9fc; }
+    th { background: #ebf2e8; }
+    td { background: #f8faf6; }
     .flag-us { display: inline-block; vertical-align: middle; width: 19px; height: 13px; margin-right: 6px; border-radius: 2px; position: relative; background: repeating-linear-gradient(#b23a46 0 1px, #fff 1px 2px); }
     .flag-us::before { content: ''; position: absolute; left: 0; top: 0; width: 8px; height: 7px; border-top-left-radius: 2px; background: #284370; }
     .detail { color: #526475; font-size: .875rem; overflow-wrap: anywhere; }
@@ -40,15 +41,16 @@
     .service-stock { display: block; color: #526475; font-size: .875rem; }
     .offer-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .offer-line button { margin: 0; }
-    .picker { position: relative; margin-bottom: 12px; }
-    .picker-options { position: absolute; z-index: 2; width: 100%; max-height: 220px; overflow: auto; background: white; border: 1px solid #a7b6c5; border-radius: 6px; box-shadow: 0 8px 20px #18243a22; }
+    .picker { position: relative; min-width: 0; margin-bottom: 12px; }
+    .picker input { margin-bottom: 0; }
+    .picker-options { position: absolute; z-index: 2; inset-inline: 0; top: calc(100% + 4px); max-height: 220px; overflow-y: auto; overflow-wrap: anywhere; background: white; border: 1px solid #a7b6c5; border-radius: 6px; box-shadow: 0 8px 20px #18243a22; }
     .picker-options [role="option"], .picker-options p { padding: 7px 10px; margin: 0; }
     .picker-options [role="option"] { cursor: pointer; }
-    .picker-options [role="option"]:hover, .picker-options [aria-selected="true"] { background: #ebeffb; }
+    .picker-options [role="option"]:hover, .picker-options [aria-selected="true"] { background: #ebf2e8; }
   </style>
 </head>
 <body>
-<header><div class="shell"><h1>SmsBridge</h1></div></header>
+<header><div class="shell"><h1>SmsBridge</h1><span class="garden" aria-hidden="true">🌿🌼🌱</span></div></header>
 <main class="shell">
   <section id="eligibility-panel">
     <h2>检查接码资格</h2>
@@ -65,7 +67,7 @@
       <input id="service-search" role="combobox" aria-autocomplete="list" aria-controls="service-options" aria-expanded="false" placeholder="OpenAI, Telegram, dr" autocomplete="off">
       <div id="service-options" class="picker-options" role="listbox" aria-labelledby="service-search" hidden></div>
     </div>
-    <div class="country-picker">
+    <div class="picker">
       <label for="country-search">国家或地区</label>
       <input id="country-search" role="combobox" aria-autocomplete="list" aria-controls="country-options" aria-expanded="false" placeholder="选择国家，或输入名称、首字母" autocomplete="off">
       <div id="country-options" class="picker-options" role="listbox" aria-label="国家或地区" hidden></div>
