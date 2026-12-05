@@ -319,6 +319,40 @@ async function legacyActivationStatus(id: string) {
   return status;
 }
 
+function reconcileActivation(id: string, status: string, expired: boolean) {
+  const match = /^STATUS_(?:OK|WAIT_RETRY):([^\s:]+)$/.exec(status);
+  if (match) {
+    recordCode(id, match[1], null);
+    return select.get(id);
+  }
+  if (status === 'STATUS_CANCEL') {
+    db.prepare('UPDATE orders SET state = ? WHERE external_id = ?')
+      .run(expired ? 'expired' : 'cancelled', id);
+    return select.get(id);
+  }
+}
+
+async function cancellationFailure(response: Response) {
+  const body = await response.text().catch(() => '');
+  let title = body.trim();
+  let minimum = 120;
+  try {
+    const error = JSON.parse(body);
+    title = typeof error === 'string' ? error : error?.title;
+    if (Number.isSafeInteger(error?.info?.minActivationTime) && error.info.minActivationTime > 0) {
+      minimum = error.info.minActivationTime;
+    }
+  } catch { /* Compatibility responses may be plain text. */ }
+  if (title === 'EARLY_CANCEL_DENIED') {
+    return new HttpError(409, 'HeroSMS 要求购号满 ' + minimum + ' 秒后才能取消，请稍后重试。');
+  }
+  if (title === 'FREE_CANCELLATION_EXPIRED') {
+    return new HttpError(409, 'HeroSMS 的免费取消时限已过，订单仍会继续同步。');
+  }
+  return new HttpError(502, 'HeroSMS 未确认取消（HTTP ' + response.status +
+    (/^[A-Z][A-Z0-9_]{1,63}$/.test(title) ? '，' + title : '') + '），订单仍会继续同步。');
+}
+
 async function orderAction(id: string, action: string) {
   const order = select.get(id);
   if (!order) throw new HttpError(404, '查不到这个订单');
@@ -355,16 +389,8 @@ async function orderAction(id: string, action: string) {
         }
       } else if (emailOrder) {
         const status = await legacyActivationStatus(String(order.activation_id));
-        const match = /^STATUS_(?:OK|WAIT_RETRY):([^\s:]+)$/.exec(status);
-        if (match) {
-          recordCode(id, match[1], null);
-          return select.get(id);
-        }
-        if (status === 'STATUS_CANCEL') {
-          db.prepare('UPDATE orders SET state = ? WHERE external_id = ?')
-            .run(expired ? 'expired' : 'cancelled', id);
-          return select.get(id);
-        }
+        const reconciled = reconcileActivation(id, status, expired);
+        if (reconciled) return reconciled;
         if (status !== 'STATUS_WAIT_CODE' && status !== 'STATUS_WAIT_RESEND') {
           throw new HttpError(502, 'HeroSMS 暂未确认订单状态，接码次数仍在占用中');
         }
@@ -376,6 +402,15 @@ async function orderAction(id: string, action: string) {
       const response = action === 'finish'
         ? await hero(activation + '/finish', 'POST')
         : await hero(activation, 'DELETE');
+      if (!response.ok && action === 'cancel') {
+        const failure = await cancellationFailure(response);
+        if (failure.status !== 409) {
+          const status = await legacyActivationStatus(String(order.activation_id)).catch(() => '');
+          const reconciled = reconcileActivation(id, status, expired);
+          if (reconciled) return reconciled;
+        }
+        throw failure;
+      }
       if (!response.ok) throw new HttpError(502, 'HeroSMS 未确认订单操作（HTTP ' + response.status + '）');
       db.prepare('UPDATE orders SET state = ?, code = NULL WHERE external_id = ?')
         .run(action === 'finish' ? 'finished' : 'cancelled', id);
