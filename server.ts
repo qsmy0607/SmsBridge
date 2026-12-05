@@ -308,6 +308,17 @@ function recordCode(id: string, code: string, receivedAt: unknown) {
     .run(code, at, id);
 }
 
+async function legacyActivationStatus(id: string) {
+  const url = new URL('/stubs/handler_api.php', base);
+  url.search = new URLSearchParams({ action: 'getStatus', id, api_key: env.HEROSMS_API_KEY! }).toString();
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw new HttpError(502, 'HeroSMS 暂未确认订单状态');
+  const body = (await response.text()).trim();
+  const status = body.startsWith('"') ? JSON.parse(body) : body;
+  if (typeof status !== 'string') throw new HttpError(502, 'HeroSMS 暂未确认订单状态');
+  return status;
+}
+
 async function orderAction(id: string, action: string) {
   const order = select.get(id);
   if (!order) throw new HttpError(404, '查不到这个订单');
@@ -342,7 +353,22 @@ async function orderAction(id: string, action: string) {
           db.prepare("UPDATE orders SET state = 'expired' WHERE external_id = ?").run(id);
           return select.get(id);
         }
-      } else if (response.status !== 404 || action === 'cancel') {
+      } else if (emailOrder) {
+        const status = await legacyActivationStatus(String(order.activation_id));
+        const match = /^STATUS_(?:OK|WAIT_RETRY):([^\s:]+)$/.exec(status);
+        if (match) {
+          recordCode(id, match[1], null);
+          return select.get(id);
+        }
+        if (status === 'STATUS_CANCEL') {
+          db.prepare('UPDATE orders SET state = ? WHERE external_id = ?')
+            .run(expired ? 'expired' : 'cancelled', id);
+          return select.get(id);
+        }
+        if (status !== 'STATUS_WAIT_CODE' && status !== 'STATUS_WAIT_RESEND') {
+          throw new HttpError(502, 'HeroSMS 暂未确认订单状态，接码次数仍在占用中');
+        }
+      } else if (response.status !== 404) {
         throw new HttpError(502, '暂时无法查询验证码');
       }
     }
