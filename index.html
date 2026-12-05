@@ -17,6 +17,7 @@
     button:disabled { opacity: .5; cursor: default; }
     output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
     #notice { color: #9b2525; }
+    #notice[data-tone="retry"] { color: #75551b; }
   </style>
 </head>
 <body>
@@ -24,7 +25,11 @@
   <h1>SmsBridge</h1>
   <section aria-labelledby="quote-heading">
     <h2 id="quote-heading">OpenAI / Codex 接码</h2>
-    <label>访问令牌 <input id="token" type="password" autocomplete="off"></label>
+    <form id="login">
+      <label>访问令牌 <input id="token" type="password" autocomplete="off" required></label>
+      <button type="submit">登录</button>
+    </form>
+    <button id="logout" hidden>退出登录</button>
     <button id="quote">查询报价</button>
     <button id="buy" disabled>确认购号</button>
     <output id="offer"></output>
@@ -37,7 +42,7 @@
     <button id="finish" disabled>完成</button>
     <button id="cancel" disabled>取消</button>
     <output id="result"></output>
-    <output id="notice" role="alert"></output>
+    <output id="notice" role="status"></output>
   </section>
 </main>
 <script type="module">
@@ -46,28 +51,42 @@
     purchase_unknown: '购号结果待核对', purchase_rejected: '购号被拒绝',
     waiting: '等待短信', received: '已收到验证码', finished: '已完成', cancelled: '已取消',
   };
-  let quote, current, timer, working = false;
+  let quote, current, timer, working = false, authenticated = false;
   el('order').value = localStorage.getItem('smsbridge-order') ?? '';
 
   async function api(path, method = 'GET', payload) {
+    const headers = { 'X-SmsBridge-Client': 'web', 'Content-Type': 'application/json' };
+    if (path === '/api/session' && method === 'POST') {
+      headers.Authorization = 'Bearer ' + el('token').value.trim();
+    }
     const response = await fetch(path, {
       method,
-      headers: { Authorization: 'Bearer ' + el('token').value.trim(), 'Content-Type': 'application/json' },
+      headers,
       body: payload ? JSON.stringify(payload) : undefined,
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error);
+    if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
     return data;
   }
 
   function buttons() {
-    el('quote').disabled = working;
-    el('lookup').disabled = working;
-    el('buy').disabled = working || !quote?.stock || typeof quote.price !== 'number' ||
+    el('login').hidden = authenticated;
+    el('logout').hidden = !authenticated;
+    el('logout').disabled = working;
+    el('quote').disabled = working || !authenticated;
+    el('lookup').disabled = working || !authenticated;
+    el('buy').disabled = working || !authenticated || !quote?.stock || typeof quote.price !== 'number' ||
       quote.price > quote.maxPrice || current?.state === 'purchase_unknown';
-    el('copy').disabled = working || !current?.code;
-    el('finish').disabled = working || current?.state !== 'received';
-    el('cancel').disabled = working || current?.state !== 'waiting';
+    el('copy').disabled = working || !authenticated || !current?.code;
+    el('finish').disabled = working || !authenticated || current?.state !== 'received';
+    el('cancel').disabled = working || !authenticated || current?.state !== 'waiting';
+  }
+
+  function clearSession() {
+    authenticated = false;
+    quote = current = undefined;
+    el('offer').textContent = '';
+    el('result').textContent = '';
   }
 
   function display(order) {
@@ -79,21 +98,29 @@
     ].filter(Boolean).join('\n');
   }
 
-  async function run(action) {
+  async function run(action, automatic = false) {
     if (working) return;
     clearTimeout(timer);
     working = true;
     buttons();
-    el('notice').textContent = '';
+    const notice = el('notice');
+    notice.textContent = '';
+    delete notice.dataset.tone;
     try {
       await action();
     } catch (error) {
-      el('notice').textContent = error.message;
+      if (error.status === 401) clearSession();
+      if (automatic && (error.status >= 500 || error instanceof TypeError)) {
+        notice.dataset.tone = 'retry';
+        notice.textContent = '暂时无法查询验证码，页面会自动重试。';
+      } else {
+        notice.textContent = error.message;
+      }
     } finally {
       working = false;
       buttons();
-      if (current?.state === 'waiting' && el('order').value.trim() === current.external_id) {
-        timer = setTimeout(() => run(lookup), 5500);
+      if (authenticated && current?.state === 'waiting' && el('order').value.trim() === current.external_id) {
+        timer = setTimeout(() => run(lookup, true), 5500);
       }
     }
   }
@@ -105,6 +132,18 @@
     localStorage.setItem('smsbridge-order', id);
   }
 
+  el('login').onsubmit = event => {
+    event.preventDefault();
+    run(async () => {
+      await api('/api/session', 'POST');
+      el('token').value = '';
+      authenticated = true;
+    });
+  };
+  el('logout').onclick = () => run(async () => {
+    await api('/api/session', 'DELETE');
+    clearSession();
+  });
   el('quote').onclick = () => run(async () => {
     quote = undefined;
     el('offer').textContent = '';
@@ -132,6 +171,14 @@
       display(await api('/api/orders/' + encodeURIComponent(current.external_id) + '/' + action, 'POST'));
     });
   }
+  run(async () => {
+    try {
+      await api('/api/session');
+      authenticated = true;
+    } catch (error) {
+      if (error.status !== 401) throw error;
+    }
+  });
 </script>
 </body>
 </html>

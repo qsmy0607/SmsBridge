@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -73,10 +73,24 @@ async function readJson(req: IncomingMessage) {
   }
 }
 
-function authorized(req: IncomingMessage) {
-  const expected = Buffer.from('Bearer ' + token);
-  const received = Buffer.from(req.headers.authorization ?? '');
+const sessionAge = 30 * 24 * 60 * 60;
+
+function matches(actual: string, value: string) {
+  const expected = Buffer.from(value);
+  const received = Buffer.from(actual);
   return expected.length === received.length && timingSafeEqual(expected, received);
+}
+
+function sessionSignature(expiry: string) {
+  return createHmac('sha256', token).update('smsbridge-session:' + expiry).digest('hex');
+}
+
+function authorized(req: IncomingMessage) {
+  if (matches(req.headers.authorization ?? '', 'Bearer ' + token)) return true;
+  if (req.headers['x-smsbridge-client'] !== 'web') return false;
+  const cookie = req.headers.cookie?.match(/(?:^|;\s*)smsbridge_session=(\d+)\.([a-f0-9]{64})(?:;|$)/);
+  return !!cookie && Number(cookie[1]) > Math.floor(Date.now() / 1000) &&
+    matches(cookie[2], sessionSignature(cookie[1]));
 }
 
 async function buy(id: string, limit: number) {
@@ -152,7 +166,23 @@ createServer(async (req, res) => {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   }).end(JSON.stringify(data));
+  if (path === '/api/session' && req.method === 'POST') {
+    if (req.headers['x-smsbridge-client'] !== 'web' ||
+        !matches(req.headers.authorization ?? '', 'Bearer ' + token)) {
+      return send(401, { error: '访问令牌无效' });
+    }
+    const expiry = String(Math.floor(Date.now() / 1000) + sessionAge);
+    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    res.setHeader('Set-Cookie', 'smsbridge_session=' + expiry + '.' + sessionSignature(expiry) +
+      '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + sessionAge + secure);
+    return send(200, { authenticated: true });
+  }
+  if (path === '/api/session' && req.method === 'DELETE' && req.headers['x-smsbridge-client'] === 'web') {
+    res.setHeader('Set-Cookie', 'smsbridge_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
+    return send(200, { authenticated: false });
+  }
   if (!authorized(req)) return send(401, { error: '访问令牌无效' });
+  if (path === '/api/session' && req.method === 'GET') return send(200, { authenticated: true });
   try {
     if (req.method === 'GET' && path === '/api/quote') {
       const query = new URLSearchParams({ services: service, countries: String(country) });
