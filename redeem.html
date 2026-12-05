@@ -182,7 +182,7 @@
     el('service-name').textContent = servicePicker.selected?.name ?? '';
     el('offer-logo').hidden = servicePicker.selected?.code !== 'dr' || !!el('offer-logo').dataset.failed;
     el('quote-details').textContent = access?.eligible ? '剩余 ' + access.remaining + ' 次' +
-      (quote?.price != null ? ' · 最低报价 $' + quote.price : quote ? ' · 暂无报价' : '') +
+      (quote?.price != null ? ' · 最低报价 $' + quote.price : quote ? ' · 该服务在所选国家或地区暂无报价，可切换后再查' : '') +
       (quote ? ' · 更新于 ' + formatTime(quote.quotedAt) + '（北京时间）' : '') +
       (quote && !quote.stock ? ' · 暂无库存' : quote?.price > quote?.maxPrice ? ' · 当前报价超过限价' : '')
       : '';

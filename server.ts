@@ -244,8 +244,12 @@ const quoteRequests = new Map<string, Promise<Quote>>();
 async function fetchQuote(code: string, id: number): Promise<Quote> {
   const query = new URLSearchParams({ services: code, countries: String(id) });
   const response = await hero('/activations/offers/sms?' + query);
-  if (!response.ok) throw new HttpError(502, 'HeroSMS 报价查询失败（HTTP ' + response.status + '）');
-  const offer = (await response.json()).data?.[code]?.[id];
+  const body = await response.json().catch(() => null);
+  const noOffer = response.status === 404 && body?.title === 'OFFER_NOT_FOUND';
+  if ((!response.ok && !noOffer) || (response.ok && !body?.data)) {
+    throw new HttpError(502, 'HeroSMS 报价查询失败（HTTP ' + response.status + '）');
+  }
+  const offer = noOffer ? undefined : body.data[code]?.[id];
   const value = { service: code, country: id, maxPrice, price: offer?.prices?.min ?? null,
     stock: offer?.counts?.total ?? 0, quotedAt: new Date().toISOString() };
   const key = code + ':' + id;
