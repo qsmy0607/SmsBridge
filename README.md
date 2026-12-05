@@ -16,6 +16,10 @@ OpenAI / Codex 接码工具。页面查询配置国家的报价与库存，确�
 
 Git 标签和 Docker 镜像标签共用 14 位 UTC 时间戳，格式为 `YYYYMMDDHHmmss`。例如 Git 标签 `20261205091530` 对应 `jitongyu0607/smsbridge:20261205091530`。时间戳取工作流创建时间，同一次运行重试时继续使用原版本号。工作流先推送镜像，再推送指向该镜像源码提交的 Git 标签。
 
+`main` 当前提交发布成功后，Docker Hub 的 `jitongyu0607/smsbridge:latest` 会指向同一个镜像。需要固定部署版本时，使用时间戳标签。
+
+每次发布会创建同名 GitHub Release，列出相对上一个版本的提交并附上 Docker 镜像地址。为旧标签补建 Release 时，在 **Run workflow** 的 `existing_tag` 输入框填入旧时间戳。日常发布留空即可。
+
 ## Recharge 接入
 
 由 Recharge 的后端发送 `Authorization: Bearer <SMSBRIDGE_TOKEN>`。

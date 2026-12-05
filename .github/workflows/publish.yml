@@ -2,6 +2,11 @@ name: Publish SmsBridge
 
 on:
   workflow_dispatch:
+    inputs:
+      existing_tag:
+        description: Existing timestamp tag to backfill without publishing an image
+        required: false
+        type: string
 
 permissions:
   actions: read
@@ -19,13 +24,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set shared version
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          EXISTING_TAG: ${{ inputs.existing_tag }}
         run: |
           set -euo pipefail
+          if [[ -n "$EXISTING_TAG" ]]; then
+            [[ "$EXISTING_TAG" =~ ^[0-9]{14}$ ]]
+            git rev-parse --verify "refs/tags/$EXISTING_TAG^{commit}" > /dev/null
+            echo "tag=$EXISTING_TAG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           created_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
           tag=$(date -u -d "$created_at" +%Y%m%d%H%M%S)
           existing=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
@@ -36,12 +50,14 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Sign in to Docker Hub
+        if: inputs.existing_tag == ''
         uses: docker/login-action@v3
         with:
           username: jitongyu0607
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push Docker image
+        if: inputs.existing_tag == ''
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
@@ -62,8 +78,60 @@ jobs:
           docker push "$IMAGE:$TAG"
 
       - name: Push matching Git tag
+        if: inputs.existing_tag == ''
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           git push origin "$GITHUB_SHA:refs/tags/$TAG"
           printf 'Git tag: `%s`\n\nDocker image: `%s:%s`\n' "$TAG" "$IMAGE" "$TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          EXISTING_TAG: ${{ inputs.existing_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            exit 0
+          fi
+
+          git fetch --tags origin
+          previous=$(git tag --merged "$TAG" --sort=-refname |
+            awk -v tag="$TAG" '$0 ~ /^[0-9]+$/ && length($0) == 14 && $0 < tag && !found {print; found=1}')
+          notes=$(mktemp)
+          {
+            printf '## 更新内容\n\n'
+            if [[ -n "$previous" ]]; then
+              git log --no-merges --format='- %s (`%h`)' "$previous..$TAG"
+              if [[ "$(git rev-parse "$previous^{commit}")" == "$(git rev-parse "$TAG^{commit}")" ]]; then
+                printf -- '- 此版本重新发布了相同的源码。\n'
+              fi
+              printf '\n[比较 %s 和 %s](%s/%s/compare/%s...%s)\n' \
+                "$previous" "$TAG" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous" "$TAG"
+            else
+              git log --no-merges --format='- %s (`%h`)' "$TAG"
+            fi
+            printf '\n## Docker 镜像\n\n`%s:%s`\n' "$IMAGE" "$TAG"
+          } > "$notes"
+          options=()
+          if [[ -n "$EXISTING_TAG" ]]; then
+            options+=(--latest=false)
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$TAG" --notes-file "$notes" "${options[@]}"
+
+      - name: Publish latest from main
+        if: inputs.existing_tag == '' && github.ref == 'refs/heads/main'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          main_sha=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "main has moved since this run was queued; leaving latest as is"
+            exit 0
+          fi
+          docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+          printf '\nDocker alias: `%s:latest`\n' "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
