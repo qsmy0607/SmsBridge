@@ -6,13 +6,17 @@
   <title>SmsBridge</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; background: #eef2f5; color: #142538; font: 16px/1.6 system-ui, sans-serif; }
-    main { max-width: 1140px; margin: 8vh auto; padding: 0 20px; }
-    main > section:first-of-type { max-width: 600px; }
-    h1 { margin: 0 0 20px; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: #f4f6fb; color: #18243a; font: 15px/1.6 "Inter", system-ui, sans-serif; }
+    header { background: #14213a; color: #fff; }
+    .shell { max-width: 1180px; margin: auto; padding-inline: clamp(16px, 4vw, 36px); }
+    header .shell { padding-block: 16px; }
+    main { padding-block: 28px 40px; }
+    #eligibility-panel, #offer-panel { max-width: 560px; }
+    h1 { margin: 0; font-size: 1.2rem; letter-spacing: -.025em; }
     h2 { font-size: 1.1rem; margin: 0 0 12px; }
     section { background: white; padding: 22px; border: 1px solid #dbe3eb; border-radius: 14px; margin-bottom: 14px; }
-    input { width: 100%; display: block; padding: 9px; margin: 5px 0 10px; border: 1px solid #a7b6c5; border-radius: 6px; font: inherit; }
+    input, select { width: 100%; display: block; padding: 9px; margin: 5px 0 10px; border: 1px solid #a7b6c5; border-radius: 6px; background: #fff; color: inherit; font: inherit; }
     button { margin: 4px 6px 4px 0; padding: 8px 14px; border: 0; border-radius: 6px; background: #164d71; color: white; font: inherit; cursor: pointer; }
     button:disabled { opacity: .5; cursor: default; }
     output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
@@ -34,24 +38,34 @@
     .service { display: inline-flex; align-items: center; gap: 9px; vertical-align: middle; }
     .service-logo { width: 28px; height: 28px; object-fit: contain; }
     .service-stock { display: block; color: #526475; font-size: .875rem; }
-    #offer-service { margin-top: 12px; }
+    .offer-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .offer-line button { margin: 0; }
   </style>
 </head>
 <body>
-<main>
-  <h1>SmsBridge</h1>
-  <section>
-    <h2>选择接码服务</h2>
-    <div class="service" id="offer-service">
-      <img class="service-logo" src="https://cdn.jsdelivr.net/npm/simple-icons@11.15.0/icons/openai.svg" alt="" referrerpolicy="no-referrer">
-      <span><strong>OpenAI</strong><span class="service-stock" id="service-stock" hidden></span></span>
-    </div>
+<header><div class="shell"><h1>SmsBridge</h1></div></header>
+<main class="shell">
+  <section id="eligibility-panel">
+    <h2>检查接码资格</h2>
     <form id="check">
       <label>邮箱 <input id="email" type="email" autocomplete="email" maxlength="254" required></label>
       <button id="check-button" type="submit">检查资格</button>
     </form>
     <output id="eligibility"></output>
-    <button id="buy" disabled>确认接码</button>
+  </section>
+  <section id="offer-panel" hidden>
+    <h2>开始接码</h2>
+    <label>服务 <select id="service"></select></label>
+    <label>国家或地区 <select id="country-select"></select></label>
+    <div class="offer-line">
+      <div class="service">
+        <img id="offer-logo" class="service-logo" src="https://cdn.jsdelivr.net/npm/simple-icons@11.15.0/icons/openai.svg" alt="" referrerpolicy="no-referrer" hidden>
+        <span><strong id="service-name"></strong><span class="service-stock" id="service-stock" hidden></span></span>
+      </div>
+      <button id="buy" disabled>确认接码</button>
+    </div>
+    <output id="quote-details"></output>
+    <button id="refresh-quote">查询报价</button>
   </section>
   <section id="order" hidden>
     <h2>接码订单</h2>
@@ -63,8 +77,8 @@
           <td><span id="country-flag" class="flag-us" aria-hidden="true" hidden></span><span id="country"></span></td>
           <td>
             <span class="service">
-              <img class="service-logo" src="https://cdn.jsdelivr.net/npm/simple-icons@11.15.0/icons/openai.svg" alt="" referrerpolicy="no-referrer">
-              <strong>OpenAI</strong>
+              <img id="order-logo" class="service-logo" src="https://cdn.jsdelivr.net/npm/simple-icons@11.15.0/icons/openai.svg" alt="" referrerpolicy="no-referrer" hidden>
+              <strong id="order-service"></strong>
             </span>
           </td>
           <td><strong id="phone"></strong><button class="copy" id="copy-phone">复制号码</button></td>
@@ -88,7 +102,7 @@
     received: '已收到验证码', finished: '已完成', cancelled: '已取消', expired: '已到期',
   };
   const storageKey = 'smsbridge-email-order';
-  let saved, order, access, working = false, timer, copied;
+  let saved, order, access, verifiedEmail, directory, currentQuote, working = false, timer, copied;
   try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch { /* Start without a saved order. */ }
   if (saved) el('email').value = saved.email;
 
@@ -137,14 +151,28 @@
   }
 
   function render() {
-    const active = saved && (!order || ['waiting', 'received', 'purchase_unknown'].includes(order.state));
-    const quote = access?.quote;
+    const active = saved && (!order || isActive(order));
+    const quote = currentQuote;
+    const canBuy = access?.eligible && quote?.stock && typeof quote.price === 'number' &&
+      quote.price >= 0.0067 && quote.price <= quote.maxPrice;
+    el('eligibility-panel').hidden = !!active || !!access?.eligible;
+    el('offer-panel').hidden = !!active || !access?.eligible;
     const stock = el('service-stock');
     stock.hidden = !Number.isFinite(quote?.stock);
     stock.textContent = stock.hidden ? '' : quote.stock.toLocaleString('zh-CN') + ' 个';
     el('check-button').disabled = working;
-    el('buy').disabled = working || active || !access?.eligible || !quote?.stock ||
-      typeof quote.price !== 'number' || quote.price > quote.maxPrice;
+    el('buy').disabled = working || !!active || !canBuy;
+    el('refresh-quote').disabled = working || !directory;
+    el('refresh-quote').textContent = quote ? '刷新报价' : '查询报价';
+    el('service').disabled = working || !directory;
+    el('country-select').disabled = working || !directory;
+    el('service-name').textContent = el('service').selectedOptions[0]?.textContent ?? '';
+    el('offer-logo').hidden = el('service').value !== 'dr' || !!el('offer-logo').dataset.failed;
+    el('quote-details').textContent = access?.eligible ? '剩余 ' + access.remaining + ' 次' +
+      (quote?.price != null ? ' · 最低报价 $' + quote.price : quote ? ' · 暂无报价' : '') +
+      (quote ? ' · 更新于 ' + formatTime(quote.quotedAt) + '（北京时间）' : '') +
+      (quote && !quote.stock ? ' · 暂无库存' : quote?.price > quote?.maxPrice ? ' · 当前报价超过限价' : '')
+      : '';
     el('order').hidden = !saved;
     el('lookup').disabled = working;
     el('copy').disabled = working || !order?.code;
@@ -154,7 +182,10 @@
     el('cancel').disabled = working || order?.state !== 'waiting';
     el('created').textContent = formatTime(order?.created_at);
     el('country-flag').hidden = order?.country_id !== 187;
-    el('country').textContent = order?.country_id === 187 ? '美国（物理）' : order?.country_id ?? '—';
+    el('country').textContent = order?.country_name ?? (order?.country_id === 187 ? '美国（物理）' : order?.country_id ?? '—');
+    el('order-service').textContent = order?.service_name ?? (order?.phone ? 'OpenAI' : '—');
+    el('order-logo').hidden = !(order?.service_code === 'dr' || (order?.phone && !order?.service_code)) ||
+      !!el('order-logo').dataset.failed;
     el('phone').textContent = displayPhone(order);
     el('code').textContent = order?.code || '没有 OTP';
     el('price').textContent = order?.price == null ? '—' : '$' + order.price;
@@ -165,6 +196,10 @@
     el('order-id').textContent = saved?.id ?? '';
     el('copy-phone').textContent = copied === 'phone' ? '已复制' : '复制号码';
     el('copy').textContent = copied === 'code' ? '已复制' : '复制验证码';
+  }
+
+  function isActive(order) {
+    return ['waiting', 'received', 'purchase_unknown'].includes(order.state);
   }
 
   async function run(action, automatic = false) {
@@ -193,6 +228,7 @@
 
   async function lookup(action) {
     const path = '/orders/' + saved.id;
+    const wasActive = !order || isActive(order);
     try {
       order = await api(action ? path + '/' + action : path, action ? 'POST' : 'GET');
     } catch (error) {
@@ -202,33 +238,58 @@
       }
       throw error;
     }
+    if (wasActive && !isActive(order)) await checkEligibility(saved.email);
   }
 
   el('email').oninput = () => {
     access = undefined;
+    verifiedEmail = undefined;
     el('eligibility').textContent = '';
     render();
   };
+  async function checkEligibility(email) {
+    const result = await api('/eligibility', 'POST', { email });
+    if (el('email').value.trim() !== email) return;
+    access = result;
+    currentQuote = undefined;
+    verifiedEmail = access.eligible ? email : undefined;
+    el('eligibility').textContent = access.pending ? '此邮箱已有接码订单正在处理。'
+      : access.eligible ? '' : '此邮箱没有可用接码次数，请联系管理员。';
+    if (access.eligible && !directory) {
+      try {
+        const list = await api('/catalog');
+        for (const item of list.services) el('service').add(new Option(item.name, item.code));
+        for (const item of list.countries) el('country-select').add(new Option(item.name, item.id));
+        if (list.services.some(item => item.code === list.defaults.service)) el('service').value = list.defaults.service;
+        if (list.countries.some(item => item.id === list.defaults.country)) el('country-select').value = list.defaults.country;
+        directory = list;
+      } catch (error) {
+        access = undefined;
+        throw error;
+      }
+    }
+  }
   el('check').onsubmit = event => {
     event.preventDefault();
-    const email = el('email').value.trim();
-    run(async () => {
-      access = undefined;
-      el('eligibility').textContent = '';
-      const result = await api('/eligibility', 'POST', { email });
-      if (el('email').value.trim() !== email) return;
-      access = result;
-      const quote = access.quote;
-      el('eligibility').textContent = access.pending ? '此邮箱已有接码订单正在处理。'
-        : access.eligible ? '剩余 ' + access.remaining + ' 次' +
-          (quote?.price != null ? ' · 最低报价 $' + quote.price : ' · 暂无报价') +
-          (!quote?.stock ? ' · 暂无库存' : quote.price > quote.maxPrice ? ' · 当前报价超过限价' : '')
-        : '此邮箱没有可用接码次数，请联系管理员。';
-    });
+    run(() => checkEligibility(el('email').value.trim()));
   };
+  function selectedOffer() {
+    return { email: verifiedEmail, service: el('service').value, country: Number(el('country-select').value) };
+  }
+  for (const id of ['service', 'country-select']) {
+    el(id).onchange = () => {
+      currentQuote = undefined;
+      render();
+    };
+  }
+  el('refresh-quote').onclick = () => run(async () => {
+    currentQuote = undefined;
+    currentQuote = await api('/quote', 'POST', selectedOffer());
+  });
   el('buy').onclick = () => run(async () => {
-    const email = el('email').value.trim();
-    const maxPrice = access.quote.price;
+    const email = verifiedEmail;
+    const payload = { ...selectedOffer(), maxPrice: currentQuote.price };
+    currentQuote = undefined;
     access = undefined;
     el('eligibility').textContent = '';
     saved = {
@@ -238,14 +299,16 @@
     order = undefined;
     localStorage.setItem(storageKey, JSON.stringify(saved));
     try {
-      order = await api('/orders', 'POST', { externalId: saved.id, email, maxPrice });
+      order = await api('/orders', 'POST', { ...payload, externalId: saved.id });
     } catch (error) {
       if (error.status >= 400 && error.status < 500) {
         localStorage.removeItem(storageKey);
         saved = undefined;
+        await checkEligibility(email);
       }
       throw error;
     }
+    if (!isActive(order)) await checkEligibility(email);
   });
   el('lookup').onclick = () => run(lookup);
   function copy(field, value) {
@@ -266,7 +329,7 @@
   el('finish').onclick = () => run(() => lookup('finish'));
   el('cancel').onclick = () => run(() => lookup('cancel'));
   for (const logo of document.querySelectorAll('.service-logo')) {
-    const hideBrokenLogo = () => { logo.hidden = true; };
+    const hideBrokenLogo = () => { logo.dataset.failed = 'true'; logo.hidden = true; };
     logo.addEventListener('error', hideBrokenLogo, { once: true });
     if (logo.complete && !logo.naturalWidth) hideBrokenLogo();
   }

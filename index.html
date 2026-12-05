@@ -73,7 +73,7 @@
       <span id="email-count"></span>
     </div>
     <div class="table-wrap"><table>
-      <thead><tr><th>邮箱</th><th>剩余次数</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>邮箱</th><th>剩余次数</th><th>成功收码</th><th>最近成功（北京时间）</th><th>状态</th><th>操作</th></tr></thead>
       <tbody id="email-list"></tbody>
     </table></div>
   </section>
@@ -208,13 +208,19 @@
     list.replaceChildren();
     if (!rows.length) {
       const cell = list.insertRow().insertCell();
-      cell.colSpan = 4;
+      cell.colSpan = 6;
       cell.textContent = query ? '没有匹配的邮箱' : '还没有添加邮箱';
     }
     for (const row of rows) {
       const entry = list.insertRow();
       entry.insertCell().textContent = row.email;
       entry.insertCell().textContent = row.remaining;
+      entry.insertCell().textContent = row.success_count ? row.success_count + ' 次' : '暂无';
+      entry.insertCell().textContent = row.last_received_at
+        ? new Date(row.last_received_at).toLocaleString('zh-CN', {
+          timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+        })
+        : '—';
       const status = document.createElement('span');
       status.className = 'badge';
       status.dataset.state = !row.enabled ? 'disabled' : row.pending ? 'pending' : 'enabled';

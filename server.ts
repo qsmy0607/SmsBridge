@@ -36,6 +36,11 @@ db.exec(`
     remaining INTEGER NOT NULL CHECK (remaining >= 0),
     enabled INTEGER NOT NULL DEFAULT 1
   );
+  CREATE TABLE IF NOT EXISTS hero_catalog (
+    origin TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    refreshed_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS email_claims (
     order_id TEXT PRIMARY KEY REFERENCES orders(external_id),
     email TEXT NOT NULL REFERENCES email_allowlist(email),
@@ -62,6 +67,9 @@ if (!orderColumns.has('created_at')) db.exec('ALTER TABLE orders ADD COLUMN crea
 if (!orderColumns.has('country_id')) db.exec('ALTER TABLE orders ADD COLUMN country_id INTEGER');
 if (!orderColumns.has('country_phone_code')) db.exec('ALTER TABLE orders ADD COLUMN country_phone_code TEXT');
 if (!orderColumns.has('received_at')) db.exec('ALTER TABLE orders ADD COLUMN received_at TEXT');
+if (!orderColumns.has('service_name')) db.exec('ALTER TABLE orders ADD COLUMN service_name TEXT');
+if (!orderColumns.has('service_code')) db.exec('ALTER TABLE orders ADD COLUMN service_code TEXT');
+if (!orderColumns.has('country_name')) db.exec('ALTER TABLE orders ADD COLUMN country_name TEXT');
 const select = db.prepare('SELECT * FROM orders WHERE external_id = ?');
 const html = readFileSync(new URL('./index.html', import.meta.url));
 const redeemPage = readFileSync(new URL('./redeem.html', import.meta.url));
@@ -171,20 +179,101 @@ function reserveClaim(id: string, email: string, hash: string) {
   }
 }
 
-async function quote() {
-  const query = new URLSearchParams({ services: service, countries: String(country) });
-  const response = await hero('/activations/offers/sms?' + query);
-  if (!response.ok) throw new HttpError(502, 'HeroSMS 报价查询失败（HTTP ' + response.status + '）');
-  const offer = (await response.json()).data?.[service]?.[country];
-  return { service, country, maxPrice, price: offer?.prices?.min ?? null, stock: offer?.counts?.total ?? 0 };
+type Catalog = {
+  services: { code: string; name: string }[];
+  countries: { id: number; name: string }[];
+};
+let catalogRefresh: Promise<Catalog> | undefined;
+const catalogLifetime = 6 * 60 * 60 * 1000;
+const catalogOrigin = base.origin;
+
+async function directory(action: string) {
+  const url = new URL('/stubs/handler_api.php', base);
+  url.search = new URLSearchParams({ action, ...(action === 'getServicesList' ? { lang: 'en' } : {}) }).toString();
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw new HttpError(502, 'HeroSMS 目录暂时无法更新');
+  return response.json();
 }
 
-async function buy(id: string, limit: number) {
+async function refreshCatalog(): Promise<Catalog> {
+  const [serviceList, countryList] = await Promise.all([directory('getServicesList'), directory('getCountries')]);
+  const services: Catalog['services'] = (Array.isArray(serviceList?.services) ? serviceList.services : [])
+    .filter(item => typeof item?.code === 'string' && /^[a-z0-9_-]+$/i.test(item.code) && typeof item.name === 'string')
+    .map(item => ({ code: item.code, name: item.name }));
+  const countries: Catalog['countries'] = Object.values(countryList ?? {})
+    .flatMap((item: any) => Number.isSafeInteger(item?.id) && item.id >= 0 && (item.chn || item.eng)
+      ? [{ id: item.id, name: String(item.chn || item.eng) }] : []);
+  if (!services.length || !countries.length) throw new HttpError(502, 'HeroSMS 目录未返回有效数据');
+  const result = { services, countries };
+  db.prepare('INSERT OR REPLACE INTO hero_catalog VALUES (?, ?, ?)').run(catalogOrigin, JSON.stringify(result), Date.now());
+  return result;
+}
+
+let catalogRetryAt = 0;
+async function catalog(): Promise<Catalog> {
+  const row = db.prepare('SELECT payload, refreshed_at FROM hero_catalog WHERE origin = ?').get(catalogOrigin);
+  if (Date.now() >= catalogRetryAt && (!row || Date.now() - Number(row.refreshed_at) >= catalogLifetime)) {
+    catalogRefresh ??= refreshCatalog().catch(error => {
+      catalogRetryAt = Date.now() + 60_000;
+      throw error;
+    }).finally(() => { catalogRefresh = undefined; });
+  }
+  if (row) {
+    void catalogRefresh?.catch(() => {});
+    return JSON.parse(String(row.payload));
+  }
+  if (catalogRefresh) return catalogRefresh;
+  throw new HttpError(502, '服务目录暂时不可用，请稍后重试');
+}
+
+const catalogTimer = setInterval(() => { void catalog().catch(() => {}); }, 60_000);
+catalogTimer.unref();
+
+async function selection(code: unknown, id: unknown) {
+  const list = await catalog();
+  const selectedService = list.services.find(item => item.code === code);
+  const selectedCountry = list.countries.find(item => item.id === id);
+  if (!selectedService || !selectedCountry) throw new HttpError(400, '请选择有效的服务和国家');
+  return { code: selectedService.code, id: selectedCountry.id, serviceName: selectedService.name, countryName: selectedCountry.name };
+}
+
+type Quote = { service: string; country: number; maxPrice: number; price: number | null; stock: number; quotedAt: string };
+const quotes = new Map<string, { expires: number; value: Quote }>();
+const quoteRequests = new Map<string, Promise<Quote>>();
+
+async function fetchQuote(code: string, id: number): Promise<Quote> {
+  const query = new URLSearchParams({ services: code, countries: String(id) });
+  const response = await hero('/activations/offers/sms?' + query);
+  if (!response.ok) throw new HttpError(502, 'HeroSMS 报价查询失败（HTTP ' + response.status + '）');
+  const offer = (await response.json()).data?.[code]?.[id];
+  const value = { service: code, country: id, maxPrice, price: offer?.prices?.min ?? null,
+    stock: offer?.counts?.total ?? 0, quotedAt: new Date().toISOString() };
+  const key = code + ':' + id;
+  quotes.delete(key);
+  quotes.set(key, { expires: Date.now() + 30_000, value });
+  if (quotes.size > 500) quotes.delete(quotes.keys().next().value!);
+  return value;
+}
+
+function quote(code = service, id = country) {
+  const key = code + ':' + id;
+  const cached = quotes.get(key);
+  if (cached && cached.expires > Date.now()) return Promise.resolve(cached.value);
+  let pending = quoteRequests.get(key);
+  if (!pending) {
+    pending = fetchQuote(code, id).finally(() => quoteRequests.delete(key));
+    quoteRequests.set(key, pending);
+  }
+  return pending;
+}
+
+async function buy(id: string, limit: number, chosen = { code: service, id: country, serviceName: '', countryName: '' }) {
 
   const response = await hero('/activations', 'POST', {
-    service, country, amount: 1, maxPrice: limit, verificationType: 'sms',
+    service: chosen.code, country: chosen.id, amount: 1, maxPrice: limit, verificationType: 'sms',
   });
   if ([400, 401, 403, 404, 422, 429].includes(response.status)) {
+    quotes.delete(chosen.code + ':' + chosen.id);
     db.prepare("UPDATE orders SET state = 'purchase_rejected' WHERE external_id = ?").run(id);
     return select.get(id);
   }
@@ -195,14 +284,15 @@ async function buy(id: string, limit: number) {
     throw new HttpError(502, '购号结果待核对，请使用原订单号查询');
   }
   db.prepare(`UPDATE orders SET state = 'waiting', activation_id = ?, phone = ?,
-    price = ?, expires_at = ?, created_at = ?, country_id = ?, country_phone_code = ? WHERE external_id = ?`).run(
+    price = ?, expires_at = ?, created_at = ?, country_id = ?, country_phone_code = ?,
+    service_name = ?, country_name = ?, service_code = ? WHERE external_id = ?`).run(
     String(activation.id), String(activation.phone),
     typeof activation.price === 'number' ? activation.price : null,
     typeof activation.expiredAt === 'string' ? activation.expiredAt : null,
     typeof activation.createdAt === 'string' ? activation.createdAt : new Date().toISOString(),
-    Number.isSafeInteger(activation.country) ? activation.country : country,
+    Number.isSafeInteger(activation.country) ? activation.country : chosen.id,
     /^[1-9][0-9]{0,2}$/.test(String(activation.countryPhoneCode)) ? String(activation.countryPhoneCode) : null,
-    id,
+    chosen.serviceName || null, chosen.countryName || null, chosen.code, id,
   );
   const initialCode = activation.otpLast?.smsCode;
   if (typeof initialCode === 'string' && initialCode.trim()) {
@@ -315,7 +405,16 @@ createServer(async (req, res) => {
   try {
     if (req.method === 'POST' && path === '/api/redeem/eligibility') {
       const access = eligibility(emailAddress((await readJson(req))?.email));
-      return send(200, { ...access, quote: access.eligible ? await quote() : null });
+      return send(200, access);
+    }
+    if (req.method === 'GET' && path === '/api/redeem/catalog') {
+      return send(200, { ...(await catalog()), defaults: { service, country } });
+    }
+    if (req.method === 'POST' && path === '/api/redeem/quote') {
+      const body = await readJson(req);
+      if (!eligibility(emailAddress(body?.email)).eligible) throw new HttpError(409, '没有可用接码次数');
+      const chosen = await selection(body?.service, body?.country);
+      return send(200, await quote(chosen.code, chosen.id));
     }
     if (req.method === 'POST' && path === '/api/redeem/orders') {
       const body = await readJson(req);
@@ -327,8 +426,19 @@ createServer(async (req, res) => {
         return send(200, select.get(id));
       }
       const limit = purchaseLimit(body?.maxPrice);
-      reserveClaim(id, emailAddress(body?.email), hash);
-      return send(200, await buy(id, limit));
+      const email = emailAddress(body?.email);
+      if (!eligibility(email).eligible) throw new HttpError(409, '没有可用次数，或已有接码订单正在处理');
+      const chosen = await selection(body?.service, body?.country);
+      const offer = await quote(chosen.code, chosen.id);
+      if (select.get(id)) {
+        verifyClaim(id, hash);
+        return send(200, select.get(id));
+      }
+      if (!offer.stock || offer.price == null || offer.price > limit) {
+        throw new HttpError(409, '当前报价或库存已变化，请重新查询报价');
+      }
+      reserveClaim(id, email, hash);
+      return send(200, await buy(id, limit, chosen));
     }
     const claim = /^\/api\/redeem\/orders\/(claim-[a-f0-9-]{36})(?:\/(finish|cancel))?$/.exec(path);
     if (claim && req.method === (claim[2] ? 'POST' : 'GET')) {
@@ -342,8 +452,16 @@ createServer(async (req, res) => {
     if (path === '/api/session' && req.method === 'GET') return send(200, { authenticated: true });
     if (path === '/api/admin/emails') {
       if (req.method === 'GET') return send(200, db.prepare(`SELECT e.email, e.remaining, e.enabled,
-        EXISTS(SELECT 1 FROM email_claims WHERE email = e.email AND state = 'reserved') AS pending
-        FROM email_allowlist e ORDER BY e.email`).all());
+        EXISTS(SELECT 1 FROM email_claims WHERE email = e.email AND state = 'reserved') AS pending,
+        COALESCE(success.count, 0) AS success_count, success.last_received_at
+        FROM email_allowlist e
+        LEFT JOIN (
+          SELECT c.email, COUNT(*) AS count,
+            strftime('%Y-%m-%dT%H:%M:%fZ', MAX(julianday(o.received_at))) AS last_received_at
+          FROM email_claims c JOIN orders o ON o.external_id = c.order_id
+          WHERE c.state = 'used' GROUP BY c.email
+        ) success ON success.email = e.email
+        ORDER BY e.email`).all());
       if (req.method === 'POST') {
         const email = emailAddress((await readJson(req))?.email);
         db.prepare('INSERT OR IGNORE INTO email_allowlist (email, remaining) VALUES (?, 1)').run(email);
