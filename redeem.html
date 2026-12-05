@@ -31,6 +31,7 @@
     .flag-us { display: inline-block; vertical-align: middle; width: 19px; height: 13px; margin-right: 6px; border-radius: 2px; position: relative; background: repeating-linear-gradient(#b23a46 0 1px, #fff 1px 2px); }
     .flag-us::before { content: ''; position: absolute; left: 0; top: 0; width: 8px; height: 7px; border-top-left-radius: 2px; background: #284370; }
     .detail { color: #526475; font-size: .875rem; overflow-wrap: anywhere; }
+    .countdown { margin: 0 0 12px; color: #286047; font-weight: 650; font-variant-numeric: tabular-nums; }
     .status { display: inline-block; border-radius: 6px; border: 1px solid #a7b6c5; padding: 2px 7px; }
     .status[data-state="received"], .status[data-state="finished"] { color: #176541; border-color: #70ab8e; }
     .status[data-state="cancelled"], .status[data-state="purchase_rejected"] { color: #9b2525; border-color: #d0a0a0; }
@@ -84,6 +85,7 @@
   </section>
   <section id="order" hidden>
     <h2>接码订单</h2>
+    <p id="countdown" class="countdown" hidden></p>
     <div class="table-wrap">
       <table>
         <thead><tr><th>日期</th><th>国家</th><th>服务</th><th>号码</th><th>OTP 代码</th><th>价格</th><th>状态</th></tr></thead>
@@ -137,6 +139,23 @@
     return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', {
       timeZone: 'Asia/Shanghai', hourCycle: 'h23',
     }) : '—';
+  }
+
+  let checkedExpiry;
+  function updateCountdown(checkStatus = false) {
+    const label = el('countdown');
+    const deadline = Date.parse(order?.expires_at);
+    label.hidden = order?.state !== 'waiting' || !Number.isFinite(deadline);
+    if (label.hidden) return;
+    const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    const minutes = Math.floor(seconds / 60);
+    label.textContent = seconds
+      ? '剩余 ' + String(minutes).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
+      : '倒计时结束，正在核对订单状态';
+    if (checkStatus && !seconds && !working && checkedExpiry !== order.external_id) {
+      checkedExpiry = order.external_id;
+      void run(lookup, true);
+    }
   }
 
   function internationalPhone(value) {
@@ -207,6 +226,7 @@
     el('state').textContent = order ? names[order.state] : '正在核对订单';
     el('state').dataset.state = order?.state ?? '';
     el('expires').textContent = formatTime(order?.expires_at);
+    updateCountdown();
     el('received').textContent = formatTime(order?.received_at);
     el('order-id').textContent = saved?.id ?? '';
     el('copy-phone').textContent = copied === 'phone' ? '已复制' : '复制号码';
@@ -437,6 +457,7 @@
     if (logo.complete && !logo.naturalWidth) hideBrokenLogo();
   }
   render();
+  setInterval(() => updateCountdown(true), 1000);
   if (saved) run(lookup);
 </script>
 </body>
