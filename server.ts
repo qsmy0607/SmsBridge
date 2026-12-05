@@ -61,6 +61,7 @@ const orderColumns = new Set(db.prepare('PRAGMA table_info(orders)').all().map(c
 if (!orderColumns.has('created_at')) db.exec('ALTER TABLE orders ADD COLUMN created_at TEXT');
 if (!orderColumns.has('country_id')) db.exec('ALTER TABLE orders ADD COLUMN country_id INTEGER');
 if (!orderColumns.has('country_phone_code')) db.exec('ALTER TABLE orders ADD COLUMN country_phone_code TEXT');
+if (!orderColumns.has('received_at')) db.exec('ALTER TABLE orders ADD COLUMN received_at TEXT');
 const select = db.prepare('SELECT * FROM orders WHERE external_id = ?');
 const html = readFileSync(new URL('./index.html', import.meta.url));
 const redeemPage = readFileSync(new URL('./redeem.html', import.meta.url));
@@ -205,9 +206,16 @@ async function buy(id: string, limit: number) {
   );
   const initialCode = activation.otpLast?.smsCode;
   if (typeof initialCode === 'string' && initialCode.trim()) {
-    db.prepare("UPDATE orders SET state = 'received', code = ? WHERE external_id = ?").run(initialCode, id);
+    recordCode(id, initialCode, activation.otpLast?.receivedAt);
   }
   return select.get(id);
+}
+
+function recordCode(id: string, code: string, receivedAt: unknown) {
+  const at = typeof receivedAt === 'string' && Number.isFinite(Date.parse(receivedAt))
+    ? receivedAt : new Date().toISOString();
+  db.prepare("UPDATE orders SET state = 'received', code = ?, received_at = ? WHERE external_id = ? AND state = 'waiting'")
+    .run(code, at, id);
 }
 
 async function orderAction(id: string, action: string) {
@@ -233,11 +241,12 @@ async function orderAction(id: string, action: string) {
       if (response.ok) {
         const data = (await response.json()).data;
         if ((emailOrder || expired) && !Array.isArray(data)) throw new HttpError(502, '暂时无法查询验证码');
-        const code = Array.isArray(data)
-          ? data.find(otp => typeof otp?.smsCode === 'string' && otp.smsCode.trim())?.smsCode
-          : data?.smsCode;
+        const otp = Array.isArray(data)
+          ? data.find(otp => typeof otp?.smsCode === 'string' && otp.smsCode.trim())
+          : data;
+        const code = otp?.smsCode;
         if (typeof code === 'string' && code.trim()) {
-          db.prepare("UPDATE orders SET state = 'received', code = ? WHERE external_id = ?").run(code, id);
+          recordCode(id, code, otp.receivedAt);
           return select.get(id);
         } else if (expired && Array.isArray(data) && data.length === 0) {
           db.prepare("UPDATE orders SET state = 'expired' WHERE external_id = ?").run(id);

@@ -3,55 +3,99 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SmsBridge</title>
+  <title>SmsBridge 管理后台</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; background: #eef2f5; color: #142538; font: 16px/1.6 system-ui, sans-serif; }
-    main { max-width: 640px; margin: 8vh auto; padding: 0 20px; }
-    h1 { font-size: 2rem; margin: 0 0 20px; }
-    section { background: white; padding: 22px; border: 1px solid #dbe3eb; border-radius: 14px; margin-bottom: 14px; }
-    h2 { font-size: 1.1rem; margin: 0 0 12px; }
-    label { display: block; margin-bottom: 9px; }
-    input { display: block; width: 100%; padding: 9px; margin: 5px 0 10px; border: 1px solid #a7b6c5; border-radius: 6px; font: inherit; }
-    button { margin: 4px 6px 4px 0; padding: 8px 14px; border: 0; border-radius: 6px; background: #164d71; color: white; font: inherit; cursor: pointer; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: #f4f6fb; color: #18243a; font: 14px/1.6 "Inter", system-ui, sans-serif; }
+    header { background: #14213a; color: #fff; }
+    .shell { max-width: 1240px; margin: auto; padding-inline: clamp(16px, 4vw, 40px); }
+    .topbar { min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { font-size: 1.2rem; font-weight: 750; letter-spacing: -.025em; }
+    .top-actions, .actions, .email-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .top-actions a { color: #e2ebff; text-decoration: none; padding: 7px; }
+    main { padding-block: 28px 48px; }
+    h1 { font-size: clamp(24px, 4vw, 32px); margin: 0 0 18px; letter-spacing: -.025em; }
+    h2 { font-size: 1.05rem; margin: 0 0 14px; }
+    .dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); gap: 18px; align-items: start; }
+    aside { display: grid; gap: 18px; }
+    section, #login { min-width: 0; background: #fff; padding: 20px; border: 1px solid #dce3ef; border-radius: 12px; }
+    #login { max-width: 440px; }
+    #add-email { display: flex; align-items: end; gap: 8px; margin-bottom: 14px; }
+    #add-email label { flex: 1; min-width: 0; margin: 0; }
+    label { display: block; margin-bottom: 10px; }
+    input { display: block; width: 100%; min-height: 40px; padding: 8px 10px; margin-top: 4px; border: 1px solid #bac6d8; border-radius: 7px; font: inherit; color: inherit; }
+    button { min-height: 40px; padding: 7px 12px; border: 1px solid transparent; border-radius: 7px; background: #2350b6; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #fff; color: #293d60; border-color: #d5deeb; }
     button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 2px solid #3e79ed; outline-offset: 2px; }
+    .email-tools { justify-content: space-between; margin: 14px 0 10px; color: #52647d; }
+    #email-search { max-width: 260px; margin: 0; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: 10px; border-bottom: 1px solid #e7ecf4; vertical-align: middle; }
+    th { background: #eff3fa; color: #465973; white-space: nowrap; }
+    td:first-child { overflow-wrap: anywhere; }
+    td:last-child { min-width: 154px; }
+    td button { min-height: 32px; font-size: .82rem; padding: 3px 7px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; white-space: nowrap; background: #eef2f7; color: #4a5d74; }
+    .badge[data-state="enabled"] { background: #e7f5ee; color: #1c6546; }
+    .badge[data-state="pending"] { background: #fff3d9; color: #725117; }
     output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
+    output:empty { display: none; }
     #notice { color: #9b2525; }
     #notice[data-tone="retry"] { color: #75551b; }
+    @media (max-width: 860px) { .dashboard { grid-template-columns: 1fr; } }
+    @media (max-width: 520px) { #add-email { align-items: stretch; flex-direction: column; } }
   </style>
 </head>
 <body>
-<main>
-  <h1>SmsBridge</h1>
-  <section aria-labelledby="quote-heading">
-    <h2 id="quote-heading">OpenAI / Codex 接码</h2>
-    <form id="login">
+<header><div class="shell topbar">
+  <span class="brand">SmsBridge</span>
+  <div class="top-actions"><a href="/">接码首页</a><button id="logout" class="secondary" hidden>退出登录</button></div>
+</div></header>
+<main class="shell">
+  <h1>管理后台</h1>
+  <form id="login">
       <label>访问令牌 <input id="token" type="password" autocomplete="off" required></label>
       <button type="submit">登录</button>
-    </form>
-    <button id="logout" hidden>退出登录</button>
-    <button id="quote">查询报价</button>
-    <button id="buy" disabled>确认购号</button>
-    <output id="offer"></output>
-  </section>
-  <section id="email-admin" hidden>
+  </form>
+  <output id="notice" role="status"></output>
+  <div class="dashboard" id="dashboard" hidden>
+  <section>
     <h2>邮箱白名单</h2>
     <form id="add-email">
       <label>邮箱 <input id="admin-email" type="email" required maxlength="254"></label>
       <button type="submit">添加邮箱 · 赠送 1 次</button>
     </form>
-    <div id="email-list"></div>
+    <div class="email-tools">
+      <input id="email-search" type="search" aria-label="搜索邮箱" placeholder="搜索邮箱">
+      <span id="email-count"></span>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>邮箱</th><th>剩余次数</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody id="email-list"></tbody>
+    </table></div>
   </section>
+  <aside>
+    <section aria-labelledby="quote-heading">
+      <h2 id="quote-heading">OpenAI / Codex 购号</h2>
+      <div class="actions"><button id="quote" class="secondary">查询报价</button><button id="buy" disabled>确认购号</button></div>
+      <output id="offer"></output>
+    </section>
   <section aria-labelledby="order-heading">
     <h2 id="order-heading">接码订单</h2>
     <label>订单号 <input id="order" autocomplete="off"></label>
-    <button id="lookup">查询订单</button>
-    <button id="copy" disabled>复制验证码</button>
-    <button id="finish" disabled>完成</button>
-    <button id="cancel" disabled>取消</button>
+    <div class="actions">
+      <button id="lookup">查询订单</button>
+      <button id="copy" class="secondary" disabled>复制验证码</button>
+      <button id="finish" class="secondary" disabled>完成</button>
+      <button id="cancel" class="secondary" disabled>取消</button>
+    </div>
     <output id="result"></output>
-    <output id="notice" role="status"></output>
   </section>
+  </aside>
+  </div>
 </main>
 <script type="module">
   const el = id => document.getElementById(id);
@@ -60,6 +104,7 @@
     waiting: '等待短信', received: '已收到验证码', finished: '已完成', cancelled: '已取消', expired: '已到期',
   };
   let quote, current, timer, working = false, authenticated = false;
+  let emails = [];
   el('order').value = localStorage.getItem('smsbridge-order') ?? '';
 
   async function api(path, method = 'GET', payload) {
@@ -80,7 +125,7 @@
   function buttons() {
     el('login').hidden = authenticated;
     el('logout').hidden = !authenticated;
-    el('email-admin').hidden = !authenticated;
+    el('dashboard').hidden = !authenticated;
     el('logout').disabled = working;
     el('quote').disabled = working || !authenticated;
     el('lookup').disabled = working || !authenticated;
@@ -96,15 +141,23 @@
     quote = current = undefined;
     el('offer').textContent = '';
     el('result').textContent = '';
-    el('email-list').replaceChildren();
+    emails = [];
+    el('email-search').value = '';
+    renderEmails();
   }
 
   function display(order) {
     current = order;
+    const times = [
+      ['下单时间', order.created_at], ['收码时间', order.received_at], ['到期时间', order.expires_at],
+    ].filter(([, value]) => value && Number.isFinite(Date.parse(value))).map(([label, value]) =>
+      label + '（北京时间）  ' + new Date(value).toLocaleString('zh-CN', {
+        timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+      }));
     el('result').textContent = [
       states[order.state], order.phone && '号码  ' + order.phone,
       order.price != null && '成交价  ' + order.price,
-      order.code && '验证码  ' + order.code, order.expires_at && '到期时间  ' + order.expires_at,
+      order.code && '验证码  ' + order.code, ...times,
     ].filter(Boolean).join('\n');
   }
 
@@ -143,29 +196,49 @@
   }
 
   async function loadEmails() {
-    const rows = await api('/api/admin/emails');
-    el('email-list').replaceChildren();
+    emails = await api('/api/admin/emails');
+    renderEmails();
+  }
+
+  function renderEmails() {
+    const query = el('email-search').value.trim().toLowerCase();
+    const rows = emails.filter(row => row.email.toLowerCase().includes(query));
+    const list = el('email-list');
+    el('email-count').textContent = query ? rows.length + ' / ' + emails.length + ' 个邮箱' : emails.length + ' 个邮箱';
+    list.replaceChildren();
+    if (!rows.length) {
+      const cell = list.insertRow().insertCell();
+      cell.colSpan = 4;
+      cell.textContent = query ? '没有匹配的邮箱' : '还没有添加邮箱';
+    }
     for (const row of rows) {
-      const entry = document.createElement('div');
-      const label = document.createElement('p');
-      label.textContent = row.email + ' · 剩余 ' + row.remaining + ' 次' +
-        (row.pending ? ' · 有订单占用' : '') + (row.enabled ? '' : ' · 已停用');
-      entry.append(label);
+      const entry = list.insertRow();
+      entry.insertCell().textContent = row.email;
+      entry.insertCell().textContent = row.remaining;
+      const status = document.createElement('span');
+      status.className = 'badge';
+      status.dataset.state = !row.enabled ? 'disabled' : row.pending ? 'pending' : 'enabled';
+      status.textContent = !row.enabled ? '已停用' : row.pending ? '订单占用中' : '已启用';
+      entry.insertCell().append(status);
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      entry.insertCell().append(actions);
       for (const [caption, change] of [
         ['增加 1 次', { extra: 1 }],
         [row.enabled ? '停用' : '启用', { enabled: !row.enabled }],
       ]) {
         const button = document.createElement('button');
+        button.className = 'secondary';
         button.textContent = caption;
         button.onclick = () => run(async () => {
           await api('/api/admin/emails', 'PATCH', { email: row.email, ...change });
           await loadEmails();
         });
-        entry.append(button);
+        actions.append(button);
       }
-      el('email-list').append(entry);
     }
   }
+  el('email-search').oninput = renderEmails;
 
   el('add-email').onsubmit = event => {
     event.preventDefault();

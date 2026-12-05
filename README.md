@@ -28,7 +28,7 @@ bash deploy.sh
 
 在 GitHub 仓库 `qsmy0607/SmsBridge` 的 **Settings → Secrets and variables → Actions** 中添加 `DOCKERHUB_TOKEN`，使用 Docker Hub 账号 `jitongyu0607` 具备镜像写权限的访问令牌。发布配置进入默认分支后，在 **Actions → Publish SmsBridge → Run workflow** 中选择要发布的分支并运行。
 
-Git 标签和 Docker 镜像标签共用 14 位 UTC 时间戳，格式为 `YYYYMMDDHHmmss`。例如 Git 标签 `20261205091530` 对应 `jitongyu0607/smsbridge:20261205091530`。时间戳取工作流创建时间，同一次运行重试时继续使用原版本号。工作流先推送镜像，再推送指向该镜像源码提交的 Git 标签。
+Git 标签和 Docker 镜像标签共用 14 位北京时间（UTC+8）时间戳，格式为 `YYYYMMDDHHmmss`。例如 Git 标签 `20261205091530` 对应 `jitongyu0607/smsbridge:20261205091530`。时间戳取工作流创建时间，同一次运行重试时继续使用原版本号。工作流先推送镜像，再推送指向该镜像源码提交的 Git 标签。
 
 `main` 当前提交发布成功后，Docker Hub 的 `jitongyu0607/smsbridge:latest` 会指向同一个镜像。需要固定部署版本时，使用时间戳标签。
 

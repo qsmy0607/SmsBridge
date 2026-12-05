@@ -31,13 +31,21 @@
     .status[data-state="cancelled"], .status[data-state="purchase_rejected"] { color: #9b2525; border-color: #d0a0a0; }
     .copy { margin-left: 8px; font-size: .875rem; padding: 4px 9px; }
     #phone { font-variant-numeric: tabular-nums; }
+    .service { display: inline-flex; align-items: center; gap: 9px; vertical-align: middle; }
+    .service-logo { width: 28px; height: 28px; object-fit: contain; }
+    .service-stock { display: block; color: #526475; font-size: .875rem; }
+    #offer-service { margin-top: 12px; }
   </style>
 </head>
 <body>
 <main>
   <h1>SmsBridge</h1>
   <section>
-    <h2>OpenAI / Codex 接码</h2>
+    <h2>选择接码服务</h2>
+    <div class="service" id="offer-service">
+      <img class="service-logo" src="https://cdn.jsdelivr.net/npm/simple-icons@11.15.0/icons/openai.svg" alt="" referrerpolicy="no-referrer">
+      <span><strong>OpenAI</strong><span class="service-stock" id="service-stock" hidden></span></span>
+    </div>
     <form id="check">
       <label>邮箱 <input id="email" type="email" autocomplete="email" maxlength="254" required></label>
       <button id="check-button" type="submit">检查资格</button>
@@ -53,7 +61,12 @@
         <tbody><tr>
           <td id="created"></td>
           <td><span id="country-flag" class="flag-us" aria-hidden="true" hidden></span><span id="country"></span></td>
-          <td>OpenAI</td>
+          <td>
+            <span class="service">
+              <img class="service-logo" src="https://cdn.jsdelivr.net/npm/simple-icons@11.15.0/icons/openai.svg" alt="" referrerpolicy="no-referrer">
+              <strong>OpenAI</strong>
+            </span>
+          </td>
           <td><strong id="phone"></strong><button class="copy" id="copy-phone">复制号码</button></td>
           <td><strong id="code"></strong><button class="copy" id="copy">复制验证码</button></td>
           <td id="price"></td>
@@ -61,7 +74,7 @@
         </tr></tbody>
       </table>
     </div>
-    <p class="detail">到期时间 <span id="expires"></span> · 订单号 <span id="order-id"></span></p>
+    <p class="detail">北京时间 · 收码 <span id="received"></span> · 到期 <span id="expires"></span> · 订单号 <span id="order-id"></span></p>
     <button id="lookup">刷新状态</button>
     <button id="finish">完成</button>
     <button id="cancel">取消</button>
@@ -92,7 +105,9 @@
 
   function formatTime(value) {
     const date = new Date(value ?? '');
-    return Number.isFinite(date.getTime()) ? date.toLocaleString() : '—';
+    return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+    }) : '—';
   }
 
   function internationalPhone(value) {
@@ -124,6 +139,9 @@
   function render() {
     const active = saved && (!order || ['waiting', 'received', 'purchase_unknown'].includes(order.state));
     const quote = access?.quote;
+    const stock = el('service-stock');
+    stock.hidden = !Number.isFinite(quote?.stock);
+    stock.textContent = stock.hidden ? '' : quote.stock.toLocaleString('zh-CN') + ' 个';
     el('check-button').disabled = working;
     el('buy').disabled = working || active || !access?.eligible || !quote?.stock ||
       typeof quote.price !== 'number' || quote.price > quote.maxPrice;
@@ -143,6 +161,7 @@
     el('state').textContent = order ? names[order.state] : '正在核对订单';
     el('state').dataset.state = order?.state ?? '';
     el('expires').textContent = formatTime(order?.expires_at);
+    el('received').textContent = formatTime(order?.received_at);
     el('order-id').textContent = saved?.id ?? '';
     el('copy-phone').textContent = copied === 'phone' ? '已复制' : '复制号码';
     el('copy').textContent = copied === 'code' ? '已复制' : '复制验证码';
@@ -246,6 +265,11 @@
   el('copy').onclick = () => copy('code', order.code);
   el('finish').onclick = () => run(() => lookup('finish'));
   el('cancel').onclick = () => run(() => lookup('cancel'));
+  for (const logo of document.querySelectorAll('.service-logo')) {
+    const hideBrokenLogo = () => { logo.hidden = true; };
+    logo.addEventListener('error', hideBrokenLogo, { once: true });
+    if (logo.complete && !logo.naturalWidth) hideBrokenLogo();
+  }
   render();
   if (saved) run(lookup);
 </script>

@@ -41,7 +41,7 @@ jobs:
             exit 0
           fi
           created_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
-          tag=$(date -u -d "$created_at" +%Y%m%d%H%M%S)
+          tag=$(TZ=Asia/Shanghai date -d "$created_at" +%Y%m%d%H%M%S)
           existing=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
           if [[ -n "$existing" && "$existing" != "$GITHUB_SHA" ]]; then
             echo "Tag $tag already points to another commit" >&2
