@@ -10,6 +10,17 @@ OpenAI / Codex 接码工具。页面查询配置国家的报价与库存，确�
 
 修改配置后运行 `docker compose up -d --force-recreate`。订单存放在 Docker 的 SQLite 数据卷中。页面使用同一个操作员令牌，默认端口仅绑定本机。
 
+## 生产部署
+
+将 `compose.production.yaml` 和按 `.env.example` 填好的 `.env` 放在服务器的同一目录。生产配置默认拉取 Docker Hub 的 `latest`。要固定版本，直接把 YAML 中 `image:` 的 `latest` 改为已发布的时间戳标签。
+
+```bash
+docker compose -f compose.production.yaml pull
+docker compose -f compose.production.yaml up -d
+```
+
+生产端口绑定服务器的 `127.0.0.1:18080`，使用 SSH 转发或同机反向代理访问。
+
 ## 发布
 
 在 GitHub 仓库 `qsmy0607/SmsBridge` 的 **Settings → Secrets and variables → Actions** 中添加 `DOCKERHUB_TOKEN`，使用 Docker Hub 账号 `jitongyu0607` 具备镜像写权限的访问令牌。发布配置进入默认分支后，在 **Actions → Publish SmsBridge → Run workflow** 中选择要发布的分支并运行。

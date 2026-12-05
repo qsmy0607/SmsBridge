@@ -1,0 +1,12 @@
+services:
+  smsbridge:
+    image: jitongyu0607/smsbridge:latest
+    env_file: .env
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - smsbridge-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  smsbridge-data:
