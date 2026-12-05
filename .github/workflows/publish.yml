@@ -45,12 +45,20 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
+          set -euo pipefail
           docker build \
             --label "org.opencontainers.image.version=$TAG" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --tag "$IMAGE:$TAG" .
-          docker run --rm "$IMAGE:$TAG" node --check server.ts
+          docker run --rm "$IMAGE:$TAG" sh -ec '
+            node --input-type=module -e "
+              import { readFileSync } from \"node:fs\";
+              import { stripTypeScriptTypes } from \"node:module\";
+              process.stdout.write(stripTypeScriptTypes(readFileSync(\"server.ts\", \"utf8\")));
+            " > /tmp/server-check.mjs
+            node --check /tmp/server-check.mjs
+          '
           docker push "$IMAGE:$TAG"
 
       - name: Push matching Git tag
