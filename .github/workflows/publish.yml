@@ -1,0 +1,61 @@
+name: Publish SmsBridge
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: smsbridge-publish
+  cancel-in-progress: false
+
+env:
+  IMAGE: docker.io/jitongyu0607/smsbridge
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set shared version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          created_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
+          tag=$(date -u -d "$created_at" +%Y%m%d%H%M%S)
+          existing=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
+          if [[ -n "$existing" && "$existing" != "$GITHUB_SHA" ]]; then
+            echo "Tag $tag already points to another commit" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Sign in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: jitongyu0607
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          docker build \
+            --label "org.opencontainers.image.version=$TAG" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$IMAGE:$TAG" .
+          docker run --rm "$IMAGE:$TAG" node --check server.ts
+          docker push "$IMAGE:$TAG"
+
+      - name: Push matching Git tag
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git push origin "$GITHUB_SHA:refs/tags/$TAG"
+          printf 'Git tag: `%s`\n\nDocker image: `%s:%s`\n' "$TAG" "$IMAGE" "$TAG" >> "$GITHUB_STEP_SUMMARY"

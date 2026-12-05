@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmsBridge</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #eef2f5; color: #142538; font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 640px; margin: 8vh auto; padding: 0 20px; }
+    h1 { font-size: 2rem; margin: 0 0 20px; }
+    section { background: white; padding: 22px; border: 1px solid #dbe3eb; border-radius: 14px; margin-bottom: 14px; }
+    h2 { font-size: 1.1rem; margin: 0 0 12px; }
+    label { display: block; margin-bottom: 9px; }
+    input { display: block; width: 100%; padding: 9px; margin: 5px 0 10px; border: 1px solid #a7b6c5; border-radius: 6px; font: inherit; }
+    button { margin: 4px 6px 4px 0; padding: 8px 14px; border: 0; border-radius: 6px; background: #164d71; color: white; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
+    #notice { color: #9b2525; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>SmsBridge</h1>
+  <section aria-labelledby="quote-heading">
+    <h2 id="quote-heading">OpenAI / Codex 接码</h2>
+    <label>访问令牌 <input id="token" type="password" autocomplete="off"></label>
+    <button id="quote">查询报价</button>
+    <button id="buy" disabled>确认购号</button>
+    <output id="offer"></output>
+  </section>
+  <section aria-labelledby="order-heading">
+    <h2 id="order-heading">接码订单</h2>
+    <label>订单号 <input id="order" autocomplete="off"></label>
+    <button id="lookup">查询订单</button>
+    <button id="copy" disabled>复制验证码</button>
+    <button id="finish" disabled>完成</button>
+    <button id="cancel" disabled>取消</button>
+    <output id="result"></output>
+    <output id="notice" role="alert"></output>
+  </section>
+</main>
+<script type="module">
+  const el = id => document.getElementById(id);
+  const states = {
+    purchase_unknown: '购号结果待核对', purchase_rejected: '购号被拒绝',
+    waiting: '等待短信', received: '已收到验证码', finished: '已完成', cancelled: '已取消',
+  };
+  let quote, current, timer, working = false;
+  el('order').value = localStorage.getItem('smsbridge-order') ?? '';
+
+  async function api(path, method = 'GET', payload) {
+    const response = await fetch(path, {
+      method,
+      headers: { Authorization: 'Bearer ' + el('token').value.trim(), 'Content-Type': 'application/json' },
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    return data;
+  }
+
+  function buttons() {
+    el('quote').disabled = working;
+    el('lookup').disabled = working;
+    el('buy').disabled = working || !quote?.stock || typeof quote.price !== 'number' ||
+      quote.price > quote.maxPrice || current?.state === 'purchase_unknown';
+    el('copy').disabled = working || !current?.code;
+    el('finish').disabled = working || current?.state !== 'received';
+    el('cancel').disabled = working || current?.state !== 'waiting';
+  }
+
+  function display(order) {
+    current = order;
+    el('result').textContent = [
+      states[order.state], order.phone && '号码  ' + order.phone,
+      order.price != null && '成交价  ' + order.price,
+      order.code && '验证码  ' + order.code, order.expires_at && '到期时间  ' + order.expires_at,
+    ].filter(Boolean).join('\n');
+  }
+
+  async function run(action) {
+    if (working) return;
+    clearTimeout(timer);
+    working = true;
+    buttons();
+    el('notice').textContent = '';
+    try {
+      await action();
+    } catch (error) {
+      el('notice').textContent = error.message;
+    } finally {
+      working = false;
+      buttons();
+      if (current?.state === 'waiting' && el('order').value.trim() === current.external_id) {
+        timer = setTimeout(() => run(lookup), 5500);
+      }
+    }
+  }
+
+  async function lookup() {
+    const id = el('order').value.trim();
+    if (!id) throw new Error('请输入订单号');
+    display(await api('/api/orders/' + encodeURIComponent(id)));
+    localStorage.setItem('smsbridge-order', id);
+  }
+
+  el('quote').onclick = () => run(async () => {
+    quote = undefined;
+    el('offer').textContent = '';
+    quote = await api('/api/quote');
+    el('offer').textContent = '国家编号 ' + quote.country + ' · 库存 ' + quote.stock +
+      (quote.price == null ? '' : ' · 最低报价 ' + quote.price) + ' · 配置限价 ' + quote.maxPrice;
+  });
+  el('buy').onclick = () => run(async () => {
+    const externalId = crypto.randomUUID();
+    el('order').value = externalId;
+    localStorage.setItem('smsbridge-order', externalId);
+    display({ external_id: externalId, state: 'purchase_unknown' });
+    display(await api('/api/orders', 'POST', { externalId, maxPrice: quote.price }));
+  });
+  el('lookup').onclick = () => run(lookup);
+  el('order').oninput = () => {
+    clearTimeout(timer);
+    current = undefined;
+    el('result').textContent = '';
+    buttons();
+  };
+  el('copy').onclick = () => run(() => navigator.clipboard.writeText(current.code));
+  for (const action of ['finish', 'cancel']) {
+    el(action).onclick = () => run(async () => {
+      display(await api('/api/orders/' + encodeURIComponent(current.external_id) + '/' + action, 'POST'));
+    });
+  }
+</script>
+</body>
+</html>

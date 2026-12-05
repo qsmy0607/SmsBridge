@@ -1,0 +1,31 @@
+# SmsBridge
+
+OpenAI / Codex 接码工具。页面查询配置国家的报价与库存，确认后向 HeroSMS 购号，每隔约 5 秒查询验证码。
+
+## 本地启动
+
+1. 将 `.env.example` 复制为 `.env`。
+2. 填写 HeroSMS API 密钥、服务代码、国家编号和价格上限。设置独立的 `SMSBRIDGE_TOKEN`，至少 24 字符。
+3. 运行 `docker compose up --build -d`，打开 [本地页面](http://127.0.0.1:8080/) 并输入访问令牌。
+
+修改配置后运行 `docker compose up -d --force-recreate`。订单存放在 Docker 的 SQLite 数据卷中。页面使用同一个操作员令牌，默认端口仅绑定本机。
+
+## 发布
+
+在 GitHub 仓库 `qsmy0607/SmsBridge` 的 **Settings → Secrets and variables → Actions** 中添加 `DOCKERHUB_TOKEN`，使用 Docker Hub 账号 `jitongyu0607` 具备镜像写权限的访问令牌。发布配置进入默认分支后，在 **Actions → Publish SmsBridge → Run workflow** 中选择要发布的分支并运行。
+
+Git 标签和 Docker 镜像标签共用 14 位 UTC 时间戳，格式为 `YYYYMMDDHHmmss`。例如 Git 标签 `20261205091530` 对应 `jitongyu0607/smsbridge:20261205091530`。时间戳取工作流创建时间，同一次运行重试时继续使用原版本号。工作流先推送镜像，再推送指向该镜像源码提交的 Git 标签。
+
+## Recharge 接入
+
+由 Recharge 的后端发送 `Authorization: Bearer <SMSBRIDGE_TOKEN>`。
+
+| 方法 | 路径 | 参数 |
+| --- | --- | --- |
+| GET | `/api/quote` | 使用服务端配置的国家与服务 |
+| POST | `/api/orders` | JSON，包含 `externalId` 和数字 `maxPrice` |
+| GET | `/api/orders/{externalId}` | 查询状态并按需刷新验证码 |
+| POST | `/api/orders/{externalId}/finish` | 完成 |
+| POST | `/api/orders/{externalId}/cancel` | 取消 |
+
+同一个 `externalId` 重复提交会返回原订单。购号超时等情况下，订单可能进入 `purchase_unknown`。应在 HeroSMS 核对实际订单，再决定如何处理原订单。免费资格和支付由后续的 Recharge 接入实现。

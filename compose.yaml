@@ -1,0 +1,11 @@
+services:
+  smsbridge:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - smsbridge-data:/app/data
+    restart: unless-stopped
+volumes:
+  smsbridge-data:
