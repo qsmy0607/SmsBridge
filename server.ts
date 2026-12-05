@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage } from 'node:http';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -31,9 +31,39 @@ db.exec(`
     code TEXT,
     checked_at INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS email_allowlist (
+    email TEXT PRIMARY KEY,
+    remaining INTEGER NOT NULL CHECK (remaining >= 0),
+    enabled INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE TABLE IF NOT EXISTS email_claims (
+    order_id TEXT PRIMARY KEY REFERENCES orders(external_id),
+    email TEXT NOT NULL REFERENCES email_allowlist(email),
+    secret_hash TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'reserved'
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS one_reserved_claim
+    ON email_claims(email) WHERE state = 'reserved';
+  CREATE TRIGGER IF NOT EXISTS charge_email_claim
+    AFTER UPDATE OF state ON orders WHEN NEW.state = 'received' AND OLD.state = 'waiting'
+  BEGIN
+    UPDATE email_allowlist SET remaining = remaining - 1
+      WHERE email = (SELECT email FROM email_claims WHERE order_id = NEW.external_id AND state = 'reserved');
+    UPDATE email_claims SET state = 'used' WHERE order_id = NEW.external_id AND state = 'reserved';
+  END;
+  CREATE TRIGGER IF NOT EXISTS release_email_claim
+    AFTER UPDATE OF state ON orders WHEN NEW.state IN ('purchase_rejected', 'cancelled', 'expired')
+  BEGIN
+    UPDATE email_claims SET state = 'released' WHERE order_id = NEW.external_id AND state = 'reserved';
+  END;
 `);
+const orderColumns = new Set(db.prepare('PRAGMA table_info(orders)').all().map(column => column.name));
+if (!orderColumns.has('created_at')) db.exec('ALTER TABLE orders ADD COLUMN created_at TEXT');
+if (!orderColumns.has('country_id')) db.exec('ALTER TABLE orders ADD COLUMN country_id INTEGER');
+if (!orderColumns.has('country_phone_code')) db.exec('ALTER TABLE orders ADD COLUMN country_phone_code TEXT');
 const select = db.prepare('SELECT * FROM orders WHERE external_id = ?');
 const html = readFileSync(new URL('./index.html', import.meta.url));
+const redeemPage = readFileSync(new URL('./redeem.html', import.meta.url));
 const busy = new Set<string>();
 
 class HttpError extends Error {
@@ -93,11 +123,62 @@ function authorized(req: IncomingMessage) {
     matches(cookie[2], sessionSignature(cookie[1]));
 }
 
+function emailAddress(value: unknown) {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpError(400, '请输入有效的邮箱地址');
+  }
+  return email;
+}
+
+function eligibility(email: string) {
+  const entry = db.prepare('SELECT remaining, enabled FROM email_allowlist WHERE email = ?').get(email);
+  const pending = !!db.prepare("SELECT 1 FROM email_claims WHERE email = ? AND state = 'reserved'").get(email);
+  const remaining = entry?.enabled ? Number(entry.remaining) : 0;
+  return { remaining, pending, eligible: remaining > 0 && !pending };
+}
+
+function purchaseLimit(value: unknown) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.0067 || value > maxPrice) {
+    throw new HttpError(400, '购号限价超出配置范围');
+  }
+  return value;
+}
+
+function claimHash(secret: unknown) {
+  if (typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret)) {
+    throw new HttpError(404, '查不到这个订单');
+  }
+  return createHash('sha256').update(secret).digest('hex');
+}
+
+function verifyClaim(id: string, hash: string) {
+  const claim = db.prepare('SELECT secret_hash FROM email_claims WHERE order_id = ?').get(id);
+  if (!claim || !matches(hash, String(claim.secret_hash))) throw new HttpError(404, '查不到这个订单');
+}
+
+function reserveClaim(id: string, email: string, hash: string) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!eligibility(email).eligible) throw new HttpError(409, '没有可用次数，或已有接码订单正在处理');
+    db.prepare("INSERT INTO orders (external_id, state) VALUES (?, 'purchase_unknown')").run(id);
+    db.prepare('INSERT INTO email_claims (order_id, email, secret_hash) VALUES (?, ?, ?)').run(id, email, hash);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+async function quote() {
+  const query = new URLSearchParams({ services: service, countries: String(country) });
+  const response = await hero('/activations/offers/sms?' + query);
+  if (!response.ok) throw new HttpError(502, 'HeroSMS 报价查询失败（HTTP ' + response.status + '）');
+  const offer = (await response.json()).data?.[service]?.[country];
+  return { service, country, maxPrice, price: offer?.prices?.min ?? null, stock: offer?.counts?.total ?? 0 };
+}
+
 async function buy(id: string, limit: number) {
-  const inserted = db.prepare(
-    "INSERT OR IGNORE INTO orders (external_id, state) VALUES (?, 'purchase_unknown')"
-  ).run(id);
-  if (!inserted.changes) return select.get(id);
 
   const response = await hero('/activations', 'POST', {
     service, country, amount: 1, maxPrice: limit, verificationType: 'sms',
@@ -113,36 +194,60 @@ async function buy(id: string, limit: number) {
     throw new HttpError(502, '购号结果待核对，请使用原订单号查询');
   }
   db.prepare(`UPDATE orders SET state = 'waiting', activation_id = ?, phone = ?,
-    price = ?, expires_at = ? WHERE external_id = ?`).run(
+    price = ?, expires_at = ?, created_at = ?, country_id = ?, country_phone_code = ? WHERE external_id = ?`).run(
     String(activation.id), String(activation.phone),
     typeof activation.price === 'number' ? activation.price : null,
-    typeof activation.expiredAt === 'string' ? activation.expiredAt : null, id,
+    typeof activation.expiredAt === 'string' ? activation.expiredAt : null,
+    typeof activation.createdAt === 'string' ? activation.createdAt : new Date().toISOString(),
+    Number.isSafeInteger(activation.country) ? activation.country : country,
+    /^[1-9][0-9]{0,2}$/.test(String(activation.countryPhoneCode)) ? String(activation.countryPhoneCode) : null,
+    id,
   );
+  const initialCode = activation.otpLast?.smsCode;
+  if (typeof initialCode === 'string' && initialCode.trim()) {
+    db.prepare("UPDATE orders SET state = 'received', code = ? WHERE external_id = ?").run(initialCode, id);
+  }
   return select.get(id);
 }
 
 async function orderAction(id: string, action: string) {
   const order = select.get(id);
   if (!order) throw new HttpError(404, '查不到这个订单');
-  if (!['waiting', 'received'].includes(String(order.state)) || busy.has(id)) return order;
+  if (!['waiting', 'received'].includes(String(order.state))) return order;
+  if (busy.has(id)) {
+    if (action !== 'status') throw new HttpError(409, '正在查询短信，请稍后重试');
+    return order;
+  }
   const activation = '/activations/' + encodeURIComponent(String(order.activation_id));
   if (action === 'status' && (order.state === 'received' || Date.now() - Number(order.checked_at) < 5000)) {
     return order;
   }
   busy.add(id);
   try {
-    if (action === 'status') {
+    const expiresAt = Date.parse(String(order.expires_at));
+    const expired = Number.isFinite(expiresAt) && expiresAt <= Date.now();
+    const emailOrder = id.startsWith('claim-');
+    if (action === 'status' || (action === 'cancel' && emailOrder && order.state === 'waiting')) {
       db.prepare('UPDATE orders SET checked_at = ? WHERE external_id = ?').run(Date.now(), id);
-      const response = await hero(activation + '/otp/last');
+      const response = await hero(activation + (emailOrder || expired ? '/otp?size=10' : '/otp/last'));
       if (response.ok) {
-        const code = (await response.json()).data?.smsCode;
-        if (typeof code === 'string' && code) {
+        const data = (await response.json()).data;
+        if ((emailOrder || expired) && !Array.isArray(data)) throw new HttpError(502, '暂时无法查询验证码');
+        const code = Array.isArray(data)
+          ? data.find(otp => typeof otp?.smsCode === 'string' && otp.smsCode.trim())?.smsCode
+          : data?.smsCode;
+        if (typeof code === 'string' && code.trim()) {
           db.prepare("UPDATE orders SET state = 'received', code = ? WHERE external_id = ?").run(code, id);
+          return select.get(id);
+        } else if (expired && Array.isArray(data) && data.length === 0) {
+          db.prepare("UPDATE orders SET state = 'expired' WHERE external_id = ?").run(id);
+          return select.get(id);
         }
-      } else if (response.status !== 404) {
+      } else if (response.status !== 404 || action === 'cancel') {
         throw new HttpError(502, '暂时无法查询验证码');
       }
-    } else {
+    }
+    if (action !== 'status') {
       const response = action === 'finish'
         ? await hero(activation + '/finish', 'POST')
         : await hero(activation, 'DELETE');
@@ -156,10 +261,27 @@ async function orderAction(id: string, action: string) {
   }
 }
 
+// Poll reserved orders even if their owner closes the browser.
+let checkingClaims = false;
+setInterval(async () => {
+  if (checkingClaims) return;
+  checkingClaims = true;
+  try {
+    const pending = db.prepare(`SELECT orders.external_id FROM orders JOIN email_claims
+      ON email_claims.order_id = orders.external_id
+      WHERE orders.state = 'waiting' AND orders.checked_at <= ?
+      ORDER BY orders.checked_at LIMIT 10`).all(Date.now() - 5000);
+    await Promise.allSettled(pending.map(order => orderAction(String(order.external_id), 'status')));
+  } finally {
+    checkingClaims = false;
+  }
+}, 5000).unref();
+
 createServer(async (req, res) => {
   const path = req.url ?? '/';
-  if (req.method === 'GET' && path === '/') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+  if (req.method === 'GET' && (path === '/' || path === '/admin')) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      .end(path === '/admin' ? html : redeemPage);
     return;
   }
   const send = (status: number, data: unknown) => res.writeHead(status, {
@@ -181,15 +303,59 @@ createServer(async (req, res) => {
     res.setHeader('Set-Cookie', 'smsbridge_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
     return send(200, { authenticated: false });
   }
-  if (!authorized(req)) return send(401, { error: '访问令牌无效' });
-  if (path === '/api/session' && req.method === 'GET') return send(200, { authenticated: true });
   try {
+    if (req.method === 'POST' && path === '/api/redeem/eligibility') {
+      const access = eligibility(emailAddress((await readJson(req))?.email));
+      return send(200, { ...access, quote: access.eligible ? await quote() : null });
+    }
+    if (req.method === 'POST' && path === '/api/redeem/orders') {
+      const body = await readJson(req);
+      const id = body?.externalId;
+      if (typeof id !== 'string' || !/^claim-[a-f0-9-]{36}$/.test(id)) throw new HttpError(400, '订单号格式无效');
+      const hash = claimHash(req.headers['x-smsbridge-order-key']);
+      if (select.get(id)) {
+        verifyClaim(id, hash);
+        return send(200, select.get(id));
+      }
+      const limit = purchaseLimit(body?.maxPrice);
+      reserveClaim(id, emailAddress(body?.email), hash);
+      return send(200, await buy(id, limit));
+    }
+    const claim = /^\/api\/redeem\/orders\/(claim-[a-f0-9-]{36})(?:\/(finish|cancel))?$/.exec(path);
+    if (claim && req.method === (claim[2] ? 'POST' : 'GET')) {
+      verifyClaim(claim[1], claimHash(req.headers['x-smsbridge-order-key']));
+      const order = select.get(claim[1]);
+      if ((claim[2] === 'finish' && order?.state !== 'received') ||
+          (claim[2] === 'cancel' && order?.state !== 'waiting')) return send(200, order);
+      return send(200, await orderAction(claim[1], claim[2] ?? 'status'));
+    }
+    if (!authorized(req)) return send(401, { error: '访问令牌无效' });
+    if (path === '/api/session' && req.method === 'GET') return send(200, { authenticated: true });
+    if (path === '/api/admin/emails') {
+      if (req.method === 'GET') return send(200, db.prepare(`SELECT e.email, e.remaining, e.enabled,
+        EXISTS(SELECT 1 FROM email_claims WHERE email = e.email AND state = 'reserved') AS pending
+        FROM email_allowlist e ORDER BY e.email`).all());
+      if (req.method === 'POST') {
+        const email = emailAddress((await readJson(req))?.email);
+        db.prepare('INSERT OR IGNORE INTO email_allowlist (email, remaining) VALUES (?, 1)').run(email);
+        return send(200, { email });
+      }
+      if (req.method === 'PATCH') {
+        const body = await readJson(req);
+        const email = emailAddress(body?.email);
+        const extra = body?.extra ?? 0;
+        if (!Number.isSafeInteger(extra) || extra < 0 || extra > 1000 ||
+            (body.enabled !== undefined && typeof body.enabled !== 'boolean')) {
+          throw new HttpError(400, '额度或启用状态无效');
+        }
+        const result = db.prepare('UPDATE email_allowlist SET remaining = remaining + ?, enabled = COALESCE(?, enabled) WHERE email = ?')
+          .run(extra, body.enabled === undefined ? null : Number(body.enabled), email);
+        if (!result.changes) throw new HttpError(404, '邮箱不存在');
+        return send(200, { email });
+      }
+    }
     if (req.method === 'GET' && path === '/api/quote') {
-      const query = new URLSearchParams({ services: service, countries: String(country) });
-      const response = await hero('/activations/offers/sms?' + query);
-      if (!response.ok) throw new HttpError(502, 'HeroSMS 报价查询失败（HTTP ' + response.status + '）');
-      const offer = (await response.json()).data?.[service]?.[country];
-      return send(200, { service, country, maxPrice, price: offer?.prices?.min ?? null, stock: offer?.counts?.total ?? 0 });
+      return send(200, await quote());
     }
     if (req.method === 'POST' && path === '/api/orders') {
       const body = await readJson(req);
@@ -197,10 +363,10 @@ createServer(async (req, res) => {
       if (typeof id !== 'string' || !/^[a-z0-9_-]{1,100}$/i.test(id)) throw new HttpError(400, '外部订单号格式无效');
       const existing = select.get(id);
       if (existing) return send(200, existing);
-      const limit = body?.maxPrice;
-      if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 0.0067 || limit > maxPrice) {
-        throw new HttpError(400, '购号限价超出配置范围');
-      }
+      if (id.startsWith('claim-')) throw new HttpError(400, '订单号前缀保留');
+      const limit = purchaseLimit(body?.maxPrice);
+      const inserted = db.prepare("INSERT OR IGNORE INTO orders (external_id, state) VALUES (?, 'purchase_unknown')").run(id);
+      if (!inserted.changes) return send(200, select.get(id));
       return send(200, await buy(id, limit));
     }
     const match = /^\/api\/orders\/([a-z0-9_-]{1,100})(?:\/(finish|cancel))?$/i.exec(path);

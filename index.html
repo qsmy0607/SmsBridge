@@ -34,6 +34,14 @@
     <button id="buy" disabled>确认购号</button>
     <output id="offer"></output>
   </section>
+  <section id="email-admin" hidden>
+    <h2>邮箱白名单</h2>
+    <form id="add-email">
+      <label>邮箱 <input id="admin-email" type="email" required maxlength="254"></label>
+      <button type="submit">添加邮箱 · 赠送 1 次</button>
+    </form>
+    <div id="email-list"></div>
+  </section>
   <section aria-labelledby="order-heading">
     <h2 id="order-heading">接码订单</h2>
     <label>订单号 <input id="order" autocomplete="off"></label>
@@ -49,7 +57,7 @@
   const el = id => document.getElementById(id);
   const states = {
     purchase_unknown: '购号结果待核对', purchase_rejected: '购号被拒绝',
-    waiting: '等待短信', received: '已收到验证码', finished: '已完成', cancelled: '已取消',
+    waiting: '等待短信', received: '已收到验证码', finished: '已完成', cancelled: '已取消', expired: '已到期',
   };
   let quote, current, timer, working = false, authenticated = false;
   el('order').value = localStorage.getItem('smsbridge-order') ?? '';
@@ -72,6 +80,7 @@
   function buttons() {
     el('login').hidden = authenticated;
     el('logout').hidden = !authenticated;
+    el('email-admin').hidden = !authenticated;
     el('logout').disabled = working;
     el('quote').disabled = working || !authenticated;
     el('lookup').disabled = working || !authenticated;
@@ -87,6 +96,7 @@
     quote = current = undefined;
     el('offer').textContent = '';
     el('result').textContent = '';
+    el('email-list').replaceChildren();
   }
 
   function display(order) {
@@ -132,12 +142,47 @@
     localStorage.setItem('smsbridge-order', id);
   }
 
+  async function loadEmails() {
+    const rows = await api('/api/admin/emails');
+    el('email-list').replaceChildren();
+    for (const row of rows) {
+      const entry = document.createElement('div');
+      const label = document.createElement('p');
+      label.textContent = row.email + ' · 剩余 ' + row.remaining + ' 次' +
+        (row.pending ? ' · 有订单占用' : '') + (row.enabled ? '' : ' · 已停用');
+      entry.append(label);
+      for (const [caption, change] of [
+        ['增加 1 次', { extra: 1 }],
+        [row.enabled ? '停用' : '启用', { enabled: !row.enabled }],
+      ]) {
+        const button = document.createElement('button');
+        button.textContent = caption;
+        button.onclick = () => run(async () => {
+          await api('/api/admin/emails', 'PATCH', { email: row.email, ...change });
+          await loadEmails();
+        });
+        entry.append(button);
+      }
+      el('email-list').append(entry);
+    }
+  }
+
+  el('add-email').onsubmit = event => {
+    event.preventDefault();
+    run(async () => {
+      await api('/api/admin/emails', 'POST', { email: el('admin-email').value });
+      el('admin-email').value = '';
+      await loadEmails();
+    });
+  };
+
   el('login').onsubmit = event => {
     event.preventDefault();
     run(async () => {
       await api('/api/session', 'POST');
       el('token').value = '';
       authenticated = true;
+      await loadEmails();
     });
   };
   el('logout').onclick = () => run(async () => {
@@ -175,6 +220,7 @@
     try {
       await api('/api/session');
       authenticated = true;
+      await loadEmails();
     } catch (error) {
       if (error.status !== 401) throw error;
     }

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmsBridge</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #eef2f5; color: #142538; font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 640px; margin: 8vh auto; padding: 0 20px; }
+    h1 { margin: 0 0 20px; }
+    h2 { font-size: 1.1rem; margin: 0 0 12px; }
+    section { background: white; padding: 22px; border: 1px solid #dbe3eb; border-radius: 14px; margin-bottom: 14px; }
+    input { width: 100%; display: block; padding: 9px; margin: 5px 0 10px; border: 1px solid #a7b6c5; border-radius: 6px; font: inherit; }
+    button { margin: 4px 6px 4px 0; padding: 8px 14px; border: 0; border-radius: 6px; background: #164d71; color: white; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
+    #notice { color: #9b2525; }
+    #notice[data-retry] { color: #75551b; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 12px 0; }
+    dt { color: #526475; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    .copy { margin-left: 8px; font-size: .875rem; padding: 4px 9px; }
+    #phone { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>SmsBridge</h1>
+  <section>
+    <h2>OpenAI / Codex 接码</h2>
+    <form id="check">
+      <label>邮箱 <input id="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <button id="check-button" type="submit">检查资格</button>
+    </form>
+    <output id="eligibility"></output>
+    <button id="buy" disabled>确认接码</button>
+  </section>
+  <section id="order" hidden>
+    <h2>接码订单</h2>
+    <dl>
+      <dt>下单时间</dt><dd id="created"></dd>
+      <dt>国家</dt><dd id="country"></dd>
+      <dt>号码</dt><dd><strong id="phone"></strong><button class="copy" id="copy-phone">复制号码</button></dd>
+      <dt>验证码</dt><dd><strong id="code"></strong><button class="copy" id="copy">复制验证码</button></dd>
+      <dt>成交价</dt><dd id="price"></dd>
+      <dt>状态</dt><dd id="state"></dd>
+      <dt>到期时间</dt><dd id="expires"></dd>
+      <dt>订单号</dt><dd id="order-id"></dd>
+    </dl>
+    <button id="lookup">刷新状态</button>
+    <button id="finish">完成</button>
+    <button id="cancel">取消</button>
+  </section>
+  <output id="notice" role="status"></output>
+</main>
+<script type="module">
+  const el = id => document.getElementById(id);
+  const names = {
+    purchase_unknown: '购号结果待核对', purchase_rejected: '购号被拒绝', waiting: '等待短信',
+    received: '已收到验证码', finished: '已完成', cancelled: '已取消', expired: '已到期',
+  };
+  const storageKey = 'smsbridge-email-order';
+  let saved, order, access, working = false, timer, copied;
+  try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch { /* Start without a saved order. */ }
+  if (saved) el('email').value = saved.email;
+
+  async function api(path, method = 'GET', body) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (saved?.key) headers['X-SmsBridge-Order-Key'] = saved.key;
+    const response = await fetch('/api/redeem' + path, {
+      method, headers, body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await response.json();
+    if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
+    return data;
+  }
+
+  function formatTime(value) {
+    const date = new Date(value ?? '');
+    return Number.isFinite(date.getTime()) ? date.toLocaleString() : '—';
+  }
+
+  function internationalPhone(value) {
+    const number = String(value ?? '').trim();
+    return /^\+?\d+$/.test(number) ? '+' + number.replace(/^\+/, '') : number;
+  }
+
+  function localPhone(order) {
+    const number = internationalPhone(order.phone);
+    const code = order.country_phone_code ?? (order.country_id === 187 ? '1' : '');
+    if (code && number.startsWith('+' + code) && number.length > code.length + 1) {
+      return number.slice(code.length + 1);
+    }
+    return '';
+  }
+
+  function render() {
+    const active = saved && (!order || ['waiting', 'received', 'purchase_unknown'].includes(order.state));
+    const quote = access?.quote;
+    el('check-button').disabled = working;
+    el('buy').disabled = working || active || !access?.eligible || !quote?.stock ||
+      typeof quote.price !== 'number' || quote.price > quote.maxPrice;
+    el('order').hidden = !saved;
+    el('lookup').disabled = working;
+    el('copy').disabled = working || !order?.code;
+    el('copy-phone').disabled = working || !order?.phone || !localPhone(order);
+    el('copy-phone').title = order?.phone && !localPhone(order) ? '无法确认国际区号，请手动复制本地号码' : '';
+    el('finish').disabled = working || order?.state !== 'received';
+    el('cancel').disabled = working || order?.state !== 'waiting';
+    el('created').textContent = formatTime(order?.created_at);
+    el('country').textContent = order?.country_id === 187 ? '美国（物理）' : order?.country_id ?? '—';
+    el('phone').textContent = internationalPhone(order?.phone) || '—';
+    el('code').textContent = order?.code || '—';
+    el('price').textContent = order?.price == null ? '—' : '$' + order.price;
+    el('state').textContent = order ? names[order.state] : '正在核对订单';
+    el('expires').textContent = formatTime(order?.expires_at);
+    el('order-id').textContent = saved?.id ?? '';
+    el('copy-phone').textContent = copied === 'phone' ? '已复制' : '复制号码';
+    el('copy').textContent = copied === 'code' ? '已复制' : '复制验证码';
+  }
+
+  async function run(action, automatic = false) {
+    if (working) return;
+    clearTimeout(timer);
+    working = true;
+    render();
+    const notice = el('notice');
+    notice.textContent = '';
+    delete notice.dataset.retry;
+    try {
+      await action();
+    } catch (error) {
+      if (automatic && (error.status >= 500 || error instanceof TypeError)) {
+        notice.dataset.retry = '';
+        notice.textContent = '暂时无法查询验证码，页面会自动重试。';
+      } else {
+        notice.textContent = error.message;
+      }
+    } finally {
+      working = false;
+      render();
+      if (order?.state === 'waiting') timer = setTimeout(() => run(lookup, true), 5500);
+    }
+  }
+
+  async function lookup(action) {
+    const path = '/orders/' + saved.id;
+    try {
+      order = await api(action ? path + '/' + action : path, action ? 'POST' : 'GET');
+    } catch (error) {
+      if (error.status === 404 && !action) {
+        localStorage.removeItem(storageKey);
+        saved = order = undefined;
+      }
+      throw error;
+    }
+  }
+
+  el('email').oninput = () => {
+    access = undefined;
+    el('eligibility').textContent = '';
+    render();
+  };
+  el('check').onsubmit = event => {
+    event.preventDefault();
+    const email = el('email').value.trim();
+    run(async () => {
+      access = undefined;
+      el('eligibility').textContent = '';
+      const result = await api('/eligibility', 'POST', { email });
+      if (el('email').value.trim() !== email) return;
+      access = result;
+      const quote = access.quote;
+      el('eligibility').textContent = access.pending ? '此邮箱已有接码订单正在处理。'
+        : access.eligible ? '剩余 ' + access.remaining + ' 次' +
+          (quote?.price != null ? ' · 最低报价 $' + quote.price : ' · 暂无报价') +
+          (!quote?.stock ? ' · 暂无库存' : quote.price > quote.maxPrice ? ' · 当前报价超过限价' : '')
+        : '此邮箱没有可用接码次数，请联系管理员。';
+    });
+  };
+  el('buy').onclick = () => run(async () => {
+    const email = el('email').value.trim();
+    const maxPrice = access.quote.price;
+    access = undefined;
+    el('eligibility').textContent = '';
+    saved = {
+      email, id: 'claim-' + crypto.randomUUID(),
+      key: [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2, '0')).join(''),
+    };
+    order = undefined;
+    localStorage.setItem(storageKey, JSON.stringify(saved));
+    try {
+      order = await api('/orders', 'POST', { externalId: saved.id, email, maxPrice });
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500) {
+        localStorage.removeItem(storageKey);
+        saved = undefined;
+      }
+      throw error;
+    }
+  });
+  el('lookup').onclick = () => run(lookup);
+  function copy(field, value) {
+    return run(async () => {
+      await navigator.clipboard.writeText(value);
+      copied = field;
+      setTimeout(() => {
+        if (copied === field) {
+          copied = undefined;
+          render();
+        }
+      }, 1500);
+    });
+  }
+
+  el('copy-phone').onclick = () => copy('phone', localPhone(order));
+  el('copy').onclick = () => copy('code', order.code);
+  el('finish').onclick = () => run(() => lookup('finish'));
+  el('cancel').onclick = () => run(() => lookup('cancel'));
+  render();
+  if (saved) run(lookup);
+</script>
+</body>
+</html>
