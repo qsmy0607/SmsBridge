@@ -40,11 +40,11 @@
     .service-stock { display: block; color: #526475; font-size: .875rem; }
     .offer-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .offer-line button { margin: 0; }
-    .country-picker { position: relative; margin-bottom: 12px; }
-    #country-options { position: absolute; z-index: 2; width: 100%; max-height: 220px; overflow: auto; background: white; border: 1px solid #a7b6c5; border-radius: 6px; box-shadow: 0 8px 20px #18243a22; }
-    #country-options [role="option"], #country-options p { padding: 7px 10px; margin: 0; }
-    #country-options [role="option"] { cursor: pointer; }
-    #country-options [role="option"]:hover, #country-options [aria-selected="true"] { background: #ebeffb; }
+    .picker { position: relative; margin-bottom: 12px; }
+    .picker-options { position: absolute; z-index: 2; width: 100%; max-height: 220px; overflow: auto; background: white; border: 1px solid #a7b6c5; border-radius: 6px; box-shadow: 0 8px 20px #18243a22; }
+    .picker-options [role="option"], .picker-options p { padding: 7px 10px; margin: 0; }
+    .picker-options [role="option"] { cursor: pointer; }
+    .picker-options [role="option"]:hover, .picker-options [aria-selected="true"] { background: #ebeffb; }
   </style>
 </head>
 <body>
@@ -60,11 +60,15 @@
   </section>
   <section id="offer-panel" hidden>
     <h2>开始接码</h2>
-    <label>服务 <select id="service"></select></label>
+    <div class="picker">
+      <label for="service-search">服务</label>
+      <input id="service-search" role="combobox" aria-autocomplete="list" aria-controls="service-options" aria-expanded="false" placeholder="OpenAI, Telegram, dr" autocomplete="off">
+      <div id="service-options" class="picker-options" role="listbox" aria-labelledby="service-search" hidden></div>
+    </div>
     <div class="country-picker">
       <label for="country-search">国家或地区</label>
       <input id="country-search" role="combobox" aria-autocomplete="list" aria-controls="country-options" aria-expanded="false" placeholder="选择国家，或输入名称、首字母" autocomplete="off">
-      <div id="country-options" role="listbox" aria-label="国家或地区" hidden></div>
+      <div id="country-options" class="picker-options" role="listbox" aria-label="国家或地区" hidden></div>
     </div>
     <div class="offer-line">
       <div class="service">
@@ -171,12 +175,12 @@
     stock.textContent = stock.hidden ? '' : quote.stock.toLocaleString('zh-CN') + ' 个';
     el('check-button').disabled = working;
     el('buy').disabled = working || !!active || !canBuy;
-    el('refresh-quote').disabled = working || !selectedCountry;
+    el('refresh-quote').disabled = working || (!countryPicker.selected || !servicePicker.selected);
     el('refresh-quote').textContent = quote ? '刷新报价' : '查询报价';
-    el('service').disabled = working || !directory;
+    el('service-search').disabled = working || !directory;
     el('country-search').disabled = working || !directory;
-    el('service-name').textContent = el('service').selectedOptions[0]?.textContent ?? '';
-    el('offer-logo').hidden = el('service').value !== 'dr' || !!el('offer-logo').dataset.failed;
+    el('service-name').textContent = servicePicker.selected?.name ?? '';
+    el('offer-logo').hidden = servicePicker.selected?.code !== 'dr' || !!el('offer-logo').dataset.failed;
     el('quote-details').textContent = access?.eligible ? '剩余 ' + access.remaining + ' 次' +
       (quote?.price != null ? ' · 最低报价 $' + quote.price : quote ? ' · 暂无报价' : '') +
       (quote ? ' · 更新于 ' + formatTime(quote.quotedAt) + '（北京时间）' : '') +
@@ -267,10 +271,9 @@
     if (access.eligible && !directory) {
       try {
         const list = await api('/catalog');
-        for (const item of list.services) el('service').add(new Option(item.name, item.code));
         directory = list;
-        if (list.services.some(item => item.code === list.defaults.service)) el('service').value = list.defaults.service;
-        chooseCountry(list.countries.find(item => item.id === list.defaults.country));
+        servicePicker.choose(list.services.find(item => item.code === list.defaults.service));
+        countryPicker.choose(list.countries.find(item => item.id === list.defaults.country));
       } catch (error) {
         access = undefined;
         throw error;
@@ -282,13 +285,13 @@
     run(() => checkEligibility(el('email').value.trim()));
   };
   function selectedOffer() {
-    return { email: verifiedEmail, service: el('service').value, country: selectedCountry.id };
+    return { email: verifiedEmail, service: servicePicker.selected.code, country: countryPicker.selected.id };
   }
   const pinyin = new Intl.Collator('zh-CN-u-co-pinyin');
   const initialBoundaries = [...'阿芭擦搭蛾发噶哈击喀垃妈拿哦啪期然撒塌挖昔压匝'];
   const initials = 'abcdefghjklmnopqrstwxyz';
 
-  function countryInitials(name) {
+  function pinyinInitials(name) {
     return [...name].map(character => {
       if (!/\p{Script=Han}/u.test(character)) return '';
       const next = initialBoundaries.findIndex(boundary => pinyin.compare(character, boundary) < 0);
@@ -296,93 +299,90 @@
     }).join('');
   }
 
-  const countryInput = el('country-search');
-  const countryOptions = el('country-options');
-  let selectedCountry, matches = [], highlighted = -1;
+  function createPicker(id, items, match) {
+    const input = el(id + '-search');
+    const options = el(id + '-options');
+    let selected, results = [], highlighted = -1;
 
-  function closeCountries() {
-    countryOptions.hidden = true;
-    countryInput.setAttribute('aria-expanded', 'false');
-    countryInput.removeAttribute('aria-activedescendant');
-  }
-
-  function chooseCountry(item) {
-    selectedCountry = item;
-    countryInput.value = item?.name ?? '';
-    currentQuote = undefined;
-    closeCountries();
-    render();
-  }
-
-  function filterCountries(search = countryInput.value.trim().toLowerCase()) {
-    if (!directory) return;
-    highlighted = -1;
-    countryInput.removeAttribute('aria-activedescendant');
-    matches = directory.countries.filter(item =>
-      item.name.toLowerCase().includes(search) ||
-      item.english?.toLowerCase().includes(search) ||
-      String(item.id).startsWith(search) ||
-      countryInitials(item.name).startsWith(search) ||
-      (item.name.includes('美国') && 'ml'.startsWith(search)));
-    countryOptions.replaceChildren(...matches.map((item, index) => {
-      const option = document.createElement('div');
-      option.id = 'country-option-' + index;
-      option.setAttribute('role', 'option');
-      option.setAttribute('aria-selected', 'false');
-      option.textContent = item.name;
-      option.onmousedown = event => event.preventDefault();
-      option.onclick = () => chooseCountry(item);
-      return option;
-    }));
-    if (!matches.length) {
-      const message = document.createElement('p');
-      message.textContent = '未找到匹配的国家或地区';
-      countryOptions.append(message);
+    function close() {
+      options.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
     }
-    countryOptions.hidden = false;
-    countryInput.setAttribute('aria-expanded', 'true');
-  }
 
-  countryInput.onfocus = () => {
-    if (selectedCountry) countryInput.select();
-    filterCountries(selectedCountry ? '' : undefined);
-  };
-  countryInput.onclick = () => {
-    if (countryOptions.hidden) {
-      if (selectedCountry) countryInput.select();
-      filterCountries(selectedCountry ? '' : undefined);
+    function choose(item) {
+      selected = item;
+      input.value = item?.name ?? '';
+      currentQuote = undefined;
+      close();
+      render();
     }
-  };
-  countryInput.onblur = closeCountries;
-  countryInput.oninput = () => {
-    selectedCountry = undefined;
-    filterCountries();
-    currentQuote = undefined;
-    render();
-  };
-  countryInput.onkeydown = event => {
-    if (event.key === 'Escape') closeCountries();
-    if (event.isComposing) return;
-    if (event.key === 'Enter' && !countryOptions.hidden && matches.length) {
+
+    function filter() {
+      const search = selected ? '' : input.value.trim().toLowerCase();
+      results = items().filter(item => item.name.toLowerCase().includes(search) ||
+        pinyinInitials(item.name).startsWith(search) || match(item, search));
+      highlighted = -1;
+      input.removeAttribute('aria-activedescendant');
+      options.replaceChildren(...results.map((item, index) => {
+        const option = document.createElement('div');
+        option.id = id + '-option-' + index;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', 'false');
+        option.textContent = item.name;
+        option.onmousedown = event => event.preventDefault();
+        option.onclick = () => choose(item);
+        return option;
+      }));
+      if (!results.length) {
+        const message = document.createElement('p');
+        message.textContent = '未找到匹配项';
+        options.append(message);
+      }
+      options.hidden = false;
+      input.setAttribute('aria-expanded', 'true');
+    }
+
+    function open() {
+      if (selected) input.select();
+      filter();
+    }
+    input.onfocus = open;
+    input.onclick = () => { if (options.hidden) open(); };
+    input.onblur = close;
+    input.oninput = () => {
+      selected = undefined;
+      currentQuote = undefined;
+      filter();
+      render();
+    };
+    input.onkeydown = event => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') close();
+      if (event.key === 'Enter' && !options.hidden && results.length) {
+        event.preventDefault();
+        choose(results[Math.max(0, highlighted)]);
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
       event.preventDefault();
-      chooseCountry(matches[Math.max(0, highlighted)]);
-    }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    event.preventDefault();
-    if (countryOptions.hidden) filterCountries(selectedCountry ? '' : undefined);
-    if (!matches.length) return;
-    countryOptions.children[highlighted]?.setAttribute('aria-selected', 'false');
-    highlighted = event.key === 'ArrowDown' ? (highlighted + 1) % matches.length
-      : (highlighted <= 0 ? matches.length - 1 : highlighted - 1);
-    const option = countryOptions.children[highlighted];
-    option.setAttribute('aria-selected', 'true');
-    countryInput.setAttribute('aria-activedescendant', option.id);
-    option.scrollIntoView({ block: 'nearest' });
-  };
-  el('service').onchange = () => {
-    currentQuote = undefined;
-    render();
-  };
+      if (options.hidden) filter();
+      if (!results.length) return;
+      options.children[highlighted]?.setAttribute('aria-selected', 'false');
+      highlighted = event.key === 'ArrowDown' ? (highlighted + 1) % results.length
+        : (highlighted <= 0 ? results.length - 1 : highlighted - 1);
+      const option = options.children[highlighted];
+      option.setAttribute('aria-selected', 'true');
+      input.setAttribute('aria-activedescendant', option.id);
+      option.scrollIntoView({ block: 'nearest' });
+    };
+    return { choose, get selected() { return selected; } };
+  }
+
+  const countryPicker = createPicker('country', () => directory?.countries ?? [], (item, search) =>
+    item.english?.toLowerCase().includes(search) || String(item.id).startsWith(search) ||
+    (item.name.includes('美国') && 'ml'.startsWith(search)));
+  const servicePicker = createPicker('service', () => directory?.services ?? [], (item, search) =>
+    item.code.toLowerCase().startsWith(search));
   el('refresh-quote').onclick = () => run(async () => {
     currentQuote = undefined;
     currentQuote = await api('/quote', 'POST', selectedOffer());
