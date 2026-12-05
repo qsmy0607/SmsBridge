@@ -6,20 +6,19 @@ OpenAI / Codex 接码工具。页面查询配置国家的报价与库存，确�
 
 1. 将 `.env.example` 复制为 `.env`。
 2. 填写 HeroSMS API 密钥、服务代码、国家编号和价格上限。设置独立的 `SMSBRIDGE_TOKEN`，至少 24 字符。
-3. 运行 `docker compose up --build -d`，打开 [本地页面](http://127.0.0.1:8080/) 并输入访问令牌。
+3. 在项目根目录运行 `docker compose -f dev/docker-compose.yml up --build -d`，打开 [本地页面](http://127.0.0.1:8080/) 并输入访问令牌。
 
-修改配置后运行 `docker compose up -d --force-recreate`。订单存放在 Docker 的 SQLite 数据卷中。页面使用同一个操作员令牌，默认端口仅绑定本机。
+修改本地配置后运行 `docker compose -f dev/docker-compose.yml up -d`。订单存放在 Docker 的 SQLite 数据卷中。页面使用同一个操作员令牌，默认端口仅绑定本机。
 
 ## 生产部署
 
-将 `compose.production.yaml` 和按 `.env.example` 填好的 `.env` 放在服务器的同一目录。生产配置默认拉取 Docker Hub 的 `latest`。要固定版本，直接把 YAML 中 `image:` 的 `latest` 改为已发布的时间戳标签。
+将 `docker-compose.yml`、`deploy.sh` 和按 `.env.example` 填好的 `.env` 放在服务器的同一目录。已有部署把这两个文件放进原部署目录即可复用 SQLite 数据卷。生产配置默认使用 Docker Hub 的 `latest`。要固定版本，直接把 YAML 中 `image:` 的 `latest` 改为已发布的时间戳标签。
 
 ```bash
-docker compose -f compose.production.yaml pull
-docker compose -f compose.production.yaml up -d
+bash deploy.sh
 ```
 
-生产端口绑定服务器的 `127.0.0.1:18080`，使用 SSH 转发或同机反向代理访问。
+首次部署和后续升级都运行该脚本。脚本拉取镜像、更新容器并等待 HTTP 健康检查通过。生产端口绑定服务器的 `127.0.0.1:18080`，使用 SSH 转发或同机反向代理访问。
 
 ## 发布
 
