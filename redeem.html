@@ -56,6 +56,7 @@
   <section id="offer-panel" hidden>
     <h2>开始接码</h2>
     <label>服务 <select id="service"></select></label>
+    <label>搜索国家或地区 <input id="country-search" type="search" placeholder="中文、拼音首字母或编号" autocomplete="off"></label>
     <label>国家或地区 <select id="country-select"></select></label>
     <div class="offer-line">
       <div class="service">
@@ -162,10 +163,11 @@
     stock.textContent = stock.hidden ? '' : quote.stock.toLocaleString('zh-CN') + ' 个';
     el('check-button').disabled = working;
     el('buy').disabled = working || !!active || !canBuy;
-    el('refresh-quote').disabled = working || !directory;
+    el('refresh-quote').disabled = working || !directory || !el('country-select').value;
     el('refresh-quote').textContent = quote ? '刷新报价' : '查询报价';
     el('service').disabled = working || !directory;
     el('country-select').disabled = working || !directory;
+    el('country-search').disabled = working || !directory;
     el('service-name').textContent = el('service').selectedOptions[0]?.textContent ?? '';
     el('offer-logo').hidden = el('service').value !== 'dr' || !!el('offer-logo').dataset.failed;
     el('quote-details').textContent = access?.eligible ? '剩余 ' + access.remaining + ' 次' +
@@ -259,10 +261,10 @@
       try {
         const list = await api('/catalog');
         for (const item of list.services) el('service').add(new Option(item.name, item.code));
-        for (const item of list.countries) el('country-select').add(new Option(item.name, item.id));
+        directory = list;
+        filterCountries();
         if (list.services.some(item => item.code === list.defaults.service)) el('service').value = list.defaults.service;
         if (list.countries.some(item => item.id === list.defaults.country)) el('country-select').value = list.defaults.country;
-        directory = list;
       } catch (error) {
         access = undefined;
         throw error;
@@ -276,6 +278,38 @@
   function selectedOffer() {
     return { email: verifiedEmail, service: el('service').value, country: Number(el('country-select').value) };
   }
+  const pinyin = new Intl.Collator('zh-CN-u-co-pinyin');
+  const initialBoundaries = [...'阿芭擦搭蛾发噶哈击喀垃妈拿哦啪期然撒塌挖昔压匝'];
+  const initials = 'abcdefghjklmnopqrstwxyz';
+
+  function countryInitials(name) {
+    return [...name].map(character => {
+      if (!/\p{Script=Han}/u.test(character)) return '';
+      const next = initialBoundaries.findIndex(boundary => pinyin.compare(character, boundary) < 0);
+      return initials[next < 0 ? initials.length - 1 : Math.max(0, next - 1)];
+    }).join('');
+  }
+
+  function filterCountries() {
+    const select = el('country-select');
+    const selected = select.value;
+    const search = el('country-search').value.trim().toLowerCase();
+    const results = directory.countries.filter(item =>
+      item.name.toLowerCase().includes(search) ||
+      item.english?.toLowerCase().includes(search) ||
+      String(item.id).startsWith(search) ||
+      countryInitials(item.name).startsWith(search) ||
+      (item.name.includes('美国') && 'ml'.startsWith(search)));
+    select.replaceChildren(...results.map(item => new Option(item.name, item.id)));
+    if (!results.length) select.add(new Option('未找到匹配的国家或地区', ''));
+    if (results.some(item => String(item.id) === selected)) select.value = selected;
+  }
+
+  el('country-search').oninput = () => {
+    filterCountries();
+    currentQuote = undefined;
+    render();
+  };
   for (const id of ['service', 'country-select']) {
     el(id).onchange = () => {
       currentQuote = undefined;

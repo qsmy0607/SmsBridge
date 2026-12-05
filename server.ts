@@ -181,7 +181,7 @@ function reserveClaim(id: string, email: string, hash: string) {
 
 type Catalog = {
   services: { code: string; name: string }[];
-  countries: { id: number; name: string }[];
+  countries: { id: number; name: string; english?: string }[];
 };
 let catalogRefresh: Promise<Catalog> | undefined;
 const catalogLifetime = 6 * 60 * 60 * 1000;
@@ -202,7 +202,7 @@ async function refreshCatalog(): Promise<Catalog> {
     .map(item => ({ code: item.code, name: item.name }));
   const countries: Catalog['countries'] = Object.values(countryList ?? {})
     .flatMap((item: any) => Number.isSafeInteger(item?.id) && item.id >= 0 && (item.chn || item.eng)
-      ? [{ id: item.id, name: String(item.chn || item.eng) }] : []);
+      ? [{ id: item.id, name: String(item.chn || item.eng), english: String(item.eng ?? '') }] : []);
   if (!services.length || !countries.length) throw new HttpError(502, 'HeroSMS 目录未返回有效数据');
   const result = { services, countries };
   db.prepare('INSERT OR REPLACE INTO hero_catalog VALUES (?, ?, ?)').run(catalogOrigin, JSON.stringify(result), Date.now());
