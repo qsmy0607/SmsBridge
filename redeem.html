@@ -141,21 +141,19 @@
     }) : '—';
   }
 
-  let checkedExpiry;
-  function updateCountdown(checkStatus = false) {
+  function updateCountdown() {
     const label = el('countdown');
-    const deadline = Date.parse(order?.expires_at);
-    label.hidden = order?.state !== 'waiting' || !Number.isFinite(deadline);
+    const created = Date.parse(order?.created_at);
+    const cancelAt = created + 120000;
+    label.hidden = order?.state !== 'waiting' || !Number.isFinite(created);
+    el('cancel').disabled = working || order?.state !== 'waiting' ||
+      (Number.isFinite(created) && Date.now() < cancelAt);
     if (label.hidden) return;
-    const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    const seconds = Math.max(0, Math.ceil((cancelAt - Date.now()) / 1000));
     const minutes = Math.floor(seconds / 60);
     label.textContent = seconds
-      ? '剩余 ' + String(minutes).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
-      : '倒计时结束，正在核对订单状态';
-    if (checkStatus && !seconds && !working && checkedExpiry !== order.external_id) {
-      checkedExpiry = order.external_id;
-      void run(lookup, true);
-    }
+      ? '可取消倒计时 ' + String(minutes).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
+      : '已可取消';
   }
 
   function internationalPhone(value) {
@@ -213,7 +211,6 @@
     el('copy-phone').disabled = working || !order?.phone || !localPhone(order);
     el('copy-phone').title = order?.phone && !localPhone(order) ? '无法确认国际区号，请手动复制本地号码' : '';
     el('finish').disabled = working || order?.state !== 'received';
-    el('cancel').disabled = working || order?.state !== 'waiting';
     el('created').textContent = formatTime(order?.created_at);
     el('country-flag').hidden = order?.country_id !== 187;
     el('country').textContent = order?.country_name ?? (order?.country_id === 187 ? '美国（物理）' : order?.country_id ?? '—');
@@ -457,7 +454,7 @@
     if (logo.complete && !logo.naturalWidth) hideBrokenLogo();
   }
   render();
-  setInterval(() => updateCountdown(true), 1000);
+  setInterval(updateCountdown, 1000);
   if (saved) run(lookup);
 </script>
 </body>
