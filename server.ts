@@ -10,8 +10,8 @@ const maxPrice = Number(env.HEROSMS_MAX_PRICE);
 const token = env.SMSBRIDGE_TOKEN ?? '';
 const adminUsername = env.SMSBRIDGE_ADMIN_USERNAME?.trim() ?? '';
 const adminPassword = env.SMSBRIDGE_ADMIN_PASSWORD ?? '';
-if ((adminUsername || adminPassword) && (!adminUsername || adminPassword.length < 12)) {
-  throw new Error('请设置管理员用户名和至少 12 个字符的管理员密码');
+if ((adminUsername || adminPassword) && (!adminUsername || adminPassword.length < 6)) {
+  throw new Error('请设置管理员用户名和至少 6 个字符的管理员密码');
 }
 const base = new URL(env.HEROSMS_BASE_URL || 'https://hero-sms.com/api/v1');
 if (!env.HEROSMS_API_KEY || !/^[a-z0-9_-]+$/i.test(service) ||
