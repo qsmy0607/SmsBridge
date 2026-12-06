@@ -2,7 +2,7 @@
 
 OpenAI / Codex 接码工具。页面查询配置国家的报价与库存，确认后向 HeroSMS 购号，每隔约 5 秒查询验证码。
 
-用户在首页输入邮箱检查接码资格。管理员在 `/admin` 使用 `SMSBRIDGE_TOKEN` 登录，添加邮箱时默认发放一次额度，也可以增加次数或停用邮箱。系统只检查白名单，不发送邮件。邮箱用于检查资格，订单凭据保存在发起接码的浏览器。
+用户在首页输入邮箱检查接码资格。管理员在 `/admin` 使用 `SMSBRIDGE_ADMIN_USERNAME` 和 `SMSBRIDGE_ADMIN_PASSWORD` 登录，密码至少 12 个字符。添加邮箱时默认发放一次额度，也可以增加次数或停用邮箱。系统只检查白名单，不发送邮件。邮箱用于检查资格，订单凭据保存在发起接码的浏览器。
 
 成功读到验证码才扣次数。等待短信和购号结果待核对的订单会预占一次。购号明确失败、取消成功，或到期后上游确认短信列表为空时，系统释放预占。
 
@@ -11,10 +11,10 @@ OpenAI / Codex 接码工具。页面查询配置国家的报价与库存，确�
 ## 本地启动
 
 1. 将 `.env.example` 复制为 `.env`。
-2. 填写 HeroSMS API 密钥、服务代码、国家编号和价格上限。设置独立的 `SMSBRIDGE_TOKEN`，至少 24 字符。
-3. 在项目根目录运行 `docker compose -f dev/docker-compose.yml up --build -d`，打开 [本地页面](http://127.0.0.1:8080/) 并输入访问令牌。
+2. 填写 HeroSMS API 密钥、服务代码、国家编号、价格上限及管理员账号密码。
+3. 在项目根目录运行 `docker compose -f dev/docker-compose.yml up --build -d`，打开 [本地管理后台](http://127.0.0.1:8080/admin) 并输入管理员账号和密码。
 
-修改本地配置后运行 `docker compose -f dev/docker-compose.yml up -d`。订单存放在 Docker 的 SQLite 数据卷中。页面使用同一个操作员令牌，默认端口仅绑定本机。
+修改本地配置后运行 `docker compose -f dev/docker-compose.yml up -d`。订单存放在 Docker 的 SQLite 数据卷中，默认端口仅绑定本机。`SMSBRIDGE_TOKEN` 是服务端 API 的可选令牌。
 
 ## 生产部署
 

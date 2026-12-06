@@ -57,7 +57,8 @@
 <main class="shell">
   <h1>管理后台</h1>
   <form id="login">
-      <label>访问令牌 <input id="token" type="password" autocomplete="off" required></label>
+      <label>管理员账号 <input id="username" autocomplete="username" required></label>
+      <label>密码 <input id="password" type="password" autocomplete="current-password" required></label>
       <button type="submit">登录</button>
   </form>
   <output id="notice" role="status"></output>
@@ -109,9 +110,6 @@
 
   async function api(path, method = 'GET', payload) {
     const headers = { 'X-SmsBridge-Client': 'web', 'Content-Type': 'application/json' };
-    if (path === '/api/session' && method === 'POST') {
-      headers.Authorization = 'Bearer ' + el('token').value.trim();
-    }
     const response = await fetch(path, {
       method,
       headers,
@@ -258,8 +256,8 @@
   el('login').onsubmit = event => {
     event.preventDefault();
     run(async () => {
-      await api('/api/session', 'POST');
-      el('token').value = '';
+      await api('/api/session', 'POST', { username: el('username').value, password: el('password').value });
+      el('password').value = '';
       authenticated = true;
       await loadEmails();
     });

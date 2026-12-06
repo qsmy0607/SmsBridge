@@ -8,12 +8,17 @@ const service = env.HEROSMS_SERVICE_CODE ?? '';
 const country = Number(env.HEROSMS_COUNTRY_ID);
 const maxPrice = Number(env.HEROSMS_MAX_PRICE);
 const token = env.SMSBRIDGE_TOKEN ?? '';
+const adminUsername = env.SMSBRIDGE_ADMIN_USERNAME?.trim() ?? '';
+const adminPassword = env.SMSBRIDGE_ADMIN_PASSWORD ?? '';
+if ((adminUsername || adminPassword) && (!adminUsername || adminPassword.length < 12)) {
+  throw new Error('请设置管理员用户名和至少 12 个字符的管理员密码');
+}
 const base = new URL(env.HEROSMS_BASE_URL || 'https://hero-sms.com/api/v1');
 if (!env.HEROSMS_API_KEY || !/^[a-z0-9_-]+$/i.test(service) ||
     !env.HEROSMS_COUNTRY_ID?.trim() || !Number.isSafeInteger(country) || country < 0 ||
-    !Number.isFinite(maxPrice) || maxPrice < 0.0067 || token.length < 24 ||
+    !Number.isFinite(maxPrice) || maxPrice < 0.0067 || (token && token.length < 24) ||
     base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
-  throw new Error('请检查 .env 中的 HeroSMS 配置和 SMSBRIDGE_TOKEN（至少 24 字符）');
+  throw new Error('请检查 HeroSMS 配置。若设置 SMSBRIDGE_TOKEN，需至少 24 字符');
 }
 
 mkdirSync('data', { recursive: true });
@@ -113,6 +118,8 @@ async function readJson(req: IncomingMessage) {
 }
 
 const sessionAge = 30 * 24 * 60 * 60;
+let loginFailures = 0;
+let loginWindowEnds = 0;
 
 function matches(actual: string, value: string) {
   const expected = Buffer.from(value);
@@ -121,12 +128,13 @@ function matches(actual: string, value: string) {
 }
 
 function sessionSignature(expiry: string) {
-  return createHmac('sha256', token).update('smsbridge-session:' + expiry).digest('hex');
+  return createHmac('sha256', adminPassword)
+    .update(JSON.stringify(['smsbridge-admin', adminUsername, expiry])).digest('hex');
 }
 
 function authorized(req: IncomingMessage) {
-  if (matches(req.headers.authorization ?? '', 'Bearer ' + token)) return true;
-  if (req.headers['x-smsbridge-client'] !== 'web') return false;
+  if (token && matches(req.headers.authorization ?? '', 'Bearer ' + token)) return true;
+  if (!adminUsername || req.headers['x-smsbridge-client'] !== 'web') return false;
   const cookie = req.headers.cookie?.match(/(?:^|;\s*)smsbridge_session=(\d+)\.([a-f0-9]{64})(?:;|$)/);
   return !!cookie && Number(cookie[1]) > Math.floor(Date.now() / 1000) &&
     matches(cookie[2], sessionSignature(cookie[1]));
@@ -453,10 +461,26 @@ createServer(async (req, res) => {
     'Cache-Control': 'no-store',
   }).end(JSON.stringify(data));
   if (path === '/api/session' && req.method === 'POST') {
-    if (req.headers['x-smsbridge-client'] !== 'web' ||
-        !matches(req.headers.authorization ?? '', 'Bearer ' + token)) {
-      return send(401, { error: '访问令牌无效' });
+    if (req.headers['x-smsbridge-client'] !== 'web') return send(401, { error: '请先登录' });
+    if (!adminUsername) return send(503, { error: '服务器尚未配置管理员账号和密码' });
+    let credentials;
+    try {
+      credentials = await readJson(req);
+    } catch (error) {
+      if (error instanceof HttpError) return send(error.status, { error: error.message });
+      return send(400, { error: '登录请求无效' });
     }
+    if (Date.now() >= loginWindowEnds) {
+      loginFailures = 0;
+      loginWindowEnds = Date.now() + 60_000;
+    }
+    if (loginFailures >= 10) return send(429, { error: '登录尝试过多，请稍后重试' });
+    if (typeof credentials?.username !== 'string' || typeof credentials?.password !== 'string' ||
+        !matches(credentials.username.trim(), adminUsername) || !matches(credentials.password, adminPassword)) {
+      loginFailures++;
+      return send(401, { error: '管理员账号或密码错误' });
+    }
+    loginFailures = 0;
     const expiry = String(Math.floor(Date.now() / 1000) + sessionAge);
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
     res.setHeader('Set-Cookie', 'smsbridge_session=' + expiry + '.' + sessionSignature(expiry) +
@@ -513,7 +537,7 @@ createServer(async (req, res) => {
           (claim[2] === 'cancel' && order?.state !== 'waiting')) return send(200, order);
       return send(200, await orderAction(claim[1], claim[2] ?? 'status'));
     }
-    if (!authorized(req)) return send(401, { error: '访问令牌无效' });
+    if (!authorized(req)) return send(401, { error: '请先登录或检查 API 访问权限' });
     if (path === '/api/session' && req.method === 'GET') return send(200, { authenticated: true });
     if (path === '/api/admin/emails') {
       if (req.method === 'GET') return send(200, db.prepare(`SELECT e.email, e.remaining, e.enabled,
